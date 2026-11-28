@@ -9,8 +9,8 @@ using UnityEngine.SceneManagement;
 /// Ledges: Greyroads that follow one edge of a source Greyroad (see the ledge link on
 /// <see cref="Greyroad"/>). RMB-drag along a road's edge creates a ledge over the dragged stretch.
 /// A selected ledge shows two end handles that slide along the source edge, a handle per face
-/// (LMB drag = resize, Ctrl + LMB on top / bottom = tilt, MMB = hide / show), its 12 edges (LMB drag
-/// = move the edge like a box edge, which slopes the faces next to it) and splits in two on an RMB
+/// (LMB drag = resize, Ctrl + LMB on top / bottom = tilt, MMB = hide / show), its 12 edges and 8
+/// corners (LMB drag = move the edge or corner like a box's, which slopes the faces next to it) and splits in two on an RMB
 /// click on its top line or on an edge along its length. RMB-drag on a face handle extrudes a new
 /// ledge of the same road from that face.
 ///
@@ -21,13 +21,14 @@ using UnityEngine.SceneManagement;
 static partial class GPEdit
 {
     enum LdDrag { None, Create, End, Face, Edge, Extrude }
-    enum LdHoverKind { None, End, Face, Edge, Body }
+    enum LdHoverKind { None, End, Face, Vertex, Edge, Body }
 
     struct LedgeHover
     {
         public LdHoverKind kind;
         public int face;       // Greyroad face index of the hovered handle (End and Face)
         public int edge;       // Edge: ledge edge index
+        public int corner;     // Vertex: ledge corner index
         public int frame;      // Edge: path frame nearest the cursor
         public float param;    // Body and Edge: source path parameter under the cursor
         public Vector3 point;  // Body and Edge: world point under the cursor
@@ -77,11 +78,11 @@ static partial class GPEdit
         public Greyroad ledge;
     }
 
-    /// <summary>One ledge edge taking part in a move. Element 0 of the list is the lead: the pressed one.</summary>
+    /// <summary>One ledge edge or corner taking part in a move. Element 0 of the list is the lead: the pressed one.</summary>
     struct LdDragEdge
     {
         public LdDragLedge ledge;
-        public int edge;
+        public int edge;                                  // edge index, or the corner index of a corner move
         public CoordinateFollower follower;               // movement of a non-lead edge
         public Vector3 right, up, along;                  // cross-section axes at the edge, world unit vectors
         public Vector3 rightLocal, upLocal, alongLocal;   // the same in ledge local space
@@ -90,7 +91,8 @@ static partial class GPEdit
         public int mirrorAxes;       // symmetry: corner bits of the partner edge; 0 = not picked
     }
 
-    static int s_ldEdge; // lead edge of an edge drag
+    static int s_ldEdge; // lead edge of an edge drag, or lead corner of a corner drag
+    static bool s_ldVertexDrag; // the Edge drag moves corners (s_ldEdge and every element's edge are corner indices)
     static CoordinateDrag s_ldCoordinates;
     static readonly List<LdDragLedge> s_ldDragLedges = new List<LdDragLedge>(4);
     static readonly List<LdDragEdge> s_ldDragEdges = new List<LdDragEdge>(8);
@@ -239,6 +241,31 @@ static partial class GPEdit
     }
 
     /// <summary>
+    /// Coordinates of a ledge corner, as for a box corner: Local = along the three edges that meet there,
+    /// continuing each one out of the ledge; Global = the ledge's cross-section axes at that end (right, up,
+    /// along the path). The two more horizontal axes are the plane the corner moves in; Ctrl = the most vertical one.
+    /// </summary>
+    static EditCoordinates LedgeVertexCoordinates(List<Greyroad.PathFrame> frames, int corner, bool local)
+    {
+        bool atEnd = (corner & 4) != 0;
+        var frame = frames[atEnd ? frames.Count - 1 : 0];
+        Vector3 right = LedgeSectionAxis(frame, 0), up = LedgeSectionAxis(frame, 1), along = LedgeSectionAxis(frame, 2);
+        if (local)
+        {
+            Vector3 position = LedgeCorner(frames, corner);
+            Vector3 across = position - LedgeCorner(frames, corner ^ 1);
+            Vector3 vertical = position - LedgeCorner(frames, corner ^ 2);
+            // The edge along the length continues past the end in the direction of the ledge's last ring step.
+            Vector3 length = position - SectionCorner(frames[atEnd ? frames.Count - 2 : 1], corner);
+            // A collapsed edge has no direction; the cross-section axis stands in for it.
+            if (across.sqrMagnitude > 1e-12f) right = across.normalized;
+            if (vertical.sqrMagnitude > 1e-12f) up = vertical.normalized;
+            if (length.sqrMagnitude > 1e-12f) along = length.normalized;
+        }
+        return VertexCoordinates(right, up, along);
+    }
+
+    /// <summary>
     /// Coordinates of a ledge edge at one of its frames, as for a box edge: Local = the normals of
     /// the two faces at the edge; Global = the ledge's cross-section axes across the edge (right,
     /// up, along the path); Ctrl = along the edge.
@@ -319,6 +346,18 @@ static partial class GPEdit
         }
         if (hover.kind != LdHoverKind.None) return hover;
 
+        for (int corner = 0; corner < Greyroad.CornerCount; corner++)
+        {
+            Vector3 position = LedgeCorner(s_ldFrames, corner);
+            float distance = Vector2.Distance(mouse, HandleUtility.WorldToGUIPoint(position));
+            if (distance >= GPEditShared.CornerPx || distance >= hover.distance) continue;
+            hover.kind = LdHoverKind.Vertex;
+            hover.corner = corner;
+            hover.point = position;
+            hover.distance = distance;
+        }
+        if (hover.kind != LdHoverKind.None) return hover;
+
         for (int edge = 0; edge < 12; edge++)
         {
             float distance = DistanceToLedgeEdge(s_ldFrames, edge, mouse, out Vector3 edgePoint, out float edgeParam, out int frame);
@@ -365,6 +404,7 @@ static partial class GPEdit
     {
         var hover = HitLedge(ledge, mouse);
         if (hover.kind == LdHoverKind.None) return float.MaxValue;
+        // Handles (faces, ends, corners) score by their distance; lines rank behind every handle.
         return hover.kind == LdHoverKind.Body || hover.kind == LdHoverKind.Edge ? GPEditShared.HandlePx + hover.distance : hover.distance;
     }
 
@@ -434,6 +474,10 @@ static partial class GPEdit
                     GrabLedgeControl(e);
                 }
                 break;
+            case LdHoverKind.Vertex:
+                // LMB: a click selects the corner, a drag moves it (GPEditSubSelection.cs).
+                if (e.button == 0) BeginSubPress(e, ledge, SubKind.LedgeVertex, hover.corner);
+                break;
             case LdHoverKind.Edge:
                 // LMB: a click selects the edge, a drag moves it (GPEditSubSelection.cs).
                 if (e.button == 0) BeginSubPress(e, ledge, SubKind.LedgeEdge, hover.edge);
@@ -447,13 +491,13 @@ static partial class GPEdit
     }
 
     /// <summary>
-    /// Starts an edge move from the ledge frames in s_ldFrames; the caller binds the control. The
-    /// edge's corners move like a box edge's. When the edge is selected, every selected ledge edge
-    /// moves with it.
+    /// Starts an edge or corner move from the ledge frames in s_ldFrames; the caller binds the control.
+    /// The corners move like a box's. When the pressed edge (corner) is selected, every selected ledge
+    /// edge (corner) moves with it. <paramref name="edge"/> is the corner index for a corner move.
     /// </summary>
-    static void BeginLedgeEdgeDrag(Greyroad ledge, int edge, Vector2 mouse)
+    static void BeginLedgeEdgeDrag(Greyroad ledge, int edge, Vector2 mouse, bool vertex = false)
     {
-        const string name = "Move Ledge Edge";
+        string name = vertex ? "Move Ledge Corner" : "Move Ledge Edge";
         Undo.IncrementCurrentGroup();
         s_ldUndoGroup = Undo.GetCurrentGroup();
         Undo.SetCurrentGroupName(name);
@@ -463,25 +507,40 @@ static partial class GPEdit
         s_ldTarget = ledge;
         s_ldSource = ledge.LedgeSource;
         s_ldEdge = edge;
-        DistanceToLedgeEdge(s_ldFrames, edge, mouse, out Vector3 anchor, out _, out int frame);
-        s_ldCoordinates.Begin(anchor, mouse,
-            LedgeEdgeCoordinates(s_ldFrames, edge, frame, false), LedgeEdgeCoordinates(s_ldFrames, edge, frame, true));
+        s_ldVertexDrag = vertex;
+        Vector3 anchor;
+        int frame;
+        if (vertex)
+        {
+            anchor = LedgeCorner(s_ldFrames, edge);
+            frame = (edge & 4) != 0 ? s_ldFrames.Count - 1 : 0;
+            s_ldCoordinates.Begin(anchor, mouse,
+                LedgeVertexCoordinates(s_ldFrames, edge, false), LedgeVertexCoordinates(s_ldFrames, edge, true));
+        }
+        else
+        {
+            DistanceToLedgeEdge(s_ldFrames, edge, mouse, out anchor, out _, out frame);
+            s_ldCoordinates.Begin(anchor, mouse,
+                LedgeEdgeCoordinates(s_ldFrames, edge, frame, false), LedgeEdgeCoordinates(s_ldFrames, edge, frame, true));
+        }
 
         s_ldDragLedges.Clear();
         s_ldDragEdges.Clear();
         AddLedgeDragEdge(ledge, edge, s_ldFrames[frame], default, name, true);
-        if (!IsSubSelected(ledge, SubKind.LedgeEdge, edge)) return;
+        SubKind kind = vertex ? SubKind.LedgeVertex : SubKind.LedgeEdge;
+        if (!IsSubSelected(ledge, kind, edge)) return;
         using var framesScope = ListPool<Greyroad.PathFrame>.Get(out var frames);
         foreach (var element in s_subSelection)
         {
-            if (element.Matches(ledge, SubKind.LedgeEdge, edge)) continue;
+            if (element.Matches(ledge, kind, edge)) continue;
             var other = (Greyroad)element.target;
             if (!other.IsLedge) continue; // unlinked since it was selected
             other.GetPathFramesWorld(frames);
             if (frames.Count < 2) continue; // source has no path to follow
-            int otherFrame = LedgeEdgeFrame(frames, element.index);
-            AddLedgeDragEdge(other, element.index, frames[otherFrame],
-                LedgeEdgeCoordinates(frames, element.index, otherFrame, true), name, false);
+            int otherFrame = vertex ? ((element.index & 4) != 0 ? frames.Count - 1 : 0) : LedgeEdgeFrame(frames, element.index);
+            EditCoordinates local = vertex ? LedgeVertexCoordinates(frames, element.index, true)
+                : LedgeEdgeCoordinates(frames, element.index, otherFrame, true);
+            AddLedgeDragEdge(other, element.index, frames[otherFrame], local, name, false);
         }
     }
 
@@ -611,12 +670,16 @@ static partial class GPEdit
         // Events outside the window arrive as Ignore with the real type in rawType.
         EventType type = e.type == EventType.Ignore ? e.rawType : e.type;
 
-        // Edge drags also re-apply on Ctrl / Shift / Alt changes, like box edge drags.
-        if ((type == EventType.MouseDrag && e.button == s_ldButton)
-            || (s_ldDrag == LdDrag.Edge && (type == EventType.KeyDown || type == EventType.KeyUp)))
+        // Edge drags also re-apply on Ctrl / Shift / Alt changes, like box edge drags, but not on every
+        // repeat of a held key.
+        bool mouseDrag = type == EventType.MouseDrag && e.button == s_ldButton;
+        if (mouseDrag || (s_ldDrag == LdDrag.Edge && (type == EventType.KeyDown || type == EventType.KeyUp)))
         {
-            ApplyLedgeDrag(e.mousePosition);
-            sv.Repaint();
+            if (DragModifiersChanged(e) || mouseDrag)
+            {
+                ApplyLedgeDrag(e.mousePosition);
+                sv.Repaint();
+            }
             e.Use();
             return;
         }
@@ -634,8 +697,9 @@ static partial class GPEdit
             var dragged = new LedgeHover { kind = LdHoverKind.None };
             if (s_ldDrag == LdDrag.Edge)
             {
-                dragged.kind = LdHoverKind.Edge;
+                dragged.kind = s_ldVertexDrag ? LdHoverKind.Vertex : LdHoverKind.Edge;
                 dragged.edge = s_ldEdge;
+                dragged.corner = s_ldEdge;
             }
             else if (!creating)
             {
@@ -779,10 +843,10 @@ static partial class GPEdit
     }
 
     /// <summary>
-    /// Moves every dragged ledge edge by changing its ledge's corner offsets, as a box edge drag
-    /// moves box corners: the lead follows the cursor; in Local the others move along their own
+    /// Moves every dragged ledge edge or corner by changing its ledge's corner offsets, as a box
+    /// drag moves box corners: the lead follows the cursor; in Local the others move along their own
     /// axes by the same distances and offsets add up on shared corners, in Global they all move by
-    /// the lead's world offset. A symmetric drag (Alt) also moves each edge's partner.
+    /// the lead's world offset. A symmetric drag (Alt) also moves each edge's or corner's partner.
     /// </summary>
     static void ApplyLedgeEdges(Vector2 mouse)
     {
@@ -803,8 +867,10 @@ static partial class GPEdit
                 Vector3.Dot(local, element.alongLocal));
             element.sectionWorld = new Vector3(Vector3.Dot(world, element.right), Vector3.Dot(world, element.up),
                 Vector3.Dot(world, element.along));
-            foreach (int corner in GPEditShared.EdgeCornerIndices[element.edge])
-                AddCornerDragOffset(element.ledge, corner, element.section, true, sum);
+            if (s_ldVertexDrag) AddCornerDragOffset(element.ledge, element.edge, element.section, true, sum);
+            else
+                foreach (int corner in GPEditShared.EdgeCornerIndices[element.edge])
+                    AddCornerDragOffset(element.ledge, corner, element.section, true, sum);
             s_ldDragEdges[i] = element;
         }
 
@@ -813,6 +879,13 @@ static partial class GPEdit
         {
             var element = s_ldDragEdges[i];
             if (!s_ldCoordinates.symmetric) element.mirrorAxes = 0;
+            else if (s_ldVertexDrag)
+            {
+                if (element.mirrorAxes == 0) element.mirrorAxes = PickVertexMirrorAxis(element.sectionWorld, s_ldCoordinates.anchor);
+                if (element.mirrorAxes != 0)
+                    AddCornerDragOffset(element.ledge, element.edge ^ element.mirrorAxes,
+                        MirrorEdgeDelta(element.section, element.mirrorAxes), false, sum);
+            }
             else
             {
                 if (element.mirrorAxes == 0) element.mirrorAxes = PickEdgeMirrorAxes(element.edge, element.sectionWorld, s_ldCoordinates.anchor);
@@ -1197,12 +1270,27 @@ static partial class GPEdit
         // RMB on the top line or an edge along the length splits the ledge there.
         if (hover.kind == LdHoverKind.Body || (hover.kind == LdHoverKind.Edge && s_ldDrag == LdDrag.None && IsLongLedgeEdge(hover.edge)))
             GPEditShared.DrawDot(hover.point, GPEditShared.NewVertex, 0.06f);
-        if (hover.kind == LdHoverKind.Edge)
+        if (hover.kind == LdHoverKind.Edge || hover.kind == LdHoverKind.Vertex)
         {
+            bool localSpace = Tools.pivotRotation == PivotRotation.Local;
             if (s_ldDrag == LdDrag.Edge && ledge == s_ldTarget)
                 s_ldCoordinates.Draw(s_ldCoordinates.anchor + s_ldCoordinates.delta);
+            else if (hover.kind == LdHoverKind.Edge)
+                DrawCoordinates(hover.point, LedgeEdgeCoordinates(frames, hover.edge, hover.frame, localSpace));
             else
-                DrawCoordinates(hover.point, LedgeEdgeCoordinates(frames, hover.edge, hover.frame, Tools.pivotRotation == PivotRotation.Local));
+                DrawCoordinates(hover.point, LedgeVertexCoordinates(frames, hover.corner, localSpace));
+        }
+
+        // Corner handles: small, so they do not crowd the face handles.
+        int selectedCorners = 0;
+        foreach (var element in s_subSelection)
+            if (element.kind == SubKind.LedgeVertex && ReferenceEquals(element.target, ledge)) selectedCorners |= 1 << element.index;
+        int hoverCorner = hover.kind == LdHoverKind.Vertex ? hover.corner : -1;
+        for (int corner = 0; corner < Greyroad.CornerCount; corner++)
+        {
+            bool selected = (selectedCorners & (1 << corner)) != 0, hot = corner == hoverCorner;
+            Color color = selected ? GPEditShared.Selected : hot ? GPEditShared.HandleHover : GPEditShared.Vertex;
+            GPEditShared.DrawDot(LedgeCorner(frames, corner), color, selected ? 0.06f : hot ? 0.05f : 0.03f);
         }
         // A face handle moves along the face's normal; an end handle slides along the road, along the end's normal.
         // Ctrl on the top or bottom handle (fixed at the press during a drag) tilts the ledge: the handle swings
@@ -1267,7 +1355,12 @@ static partial class GPEdit
     {
         if (!s_ldCoordinates.symmetric || s_ldDragEdges.Count == 0) return;
         int mirrorAxes = s_ldDragEdges[0].mirrorAxes;
-        if (mirrorAxes == 0) return; // partner edge not picked yet
+        if (mirrorAxes == 0) return; // partner not picked yet
+        if (s_ldVertexDrag)
+        {
+            GPEditShared.DrawDot(LedgeCorner(s_ldFrames, s_ldEdge ^ mirrorAxes), GPEditShared.HandleHover, 0.055f);
+            return;
+        }
         int[] corners = GPEditShared.EdgeCornerIndices[s_ldEdge];
         var previousZ = Handles.zTest;
         Handles.zTest = UnityEngine.Rendering.CompareFunction.Always;

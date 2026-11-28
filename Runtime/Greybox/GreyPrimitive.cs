@@ -298,7 +298,7 @@ public abstract class GreyPrimitive : MonoBehaviour
         // Heavy types are meshed without subdivision during an edit drag; the drag-end rebuild restores
         // it. Zero, not a small density: the Boolean mesher merges outline corners closer than half
         // a grid cell, so a very coarse grid bends cuts, while zero keeps the exact outline.
-        if (s_deferPersist && UsesDraftDensity && DraftWhileDeferred) return 0f;
+        if (IsDraftBake) return 0f;
 #endif
         if (multiplier == 0f) return 0f;
         var manager = GetComponentInParent<GreyPrimitiveManager>();
@@ -491,6 +491,12 @@ public abstract class GreyPrimitive : MonoBehaviour
     /// <summary>True for types too heavy to mesh at full subdivision on every drag event (Boolean Results).</summary>
     protected virtual bool UsesDraftDensity => false;
 
+    /// <summary>
+    /// True while this primitive is meshed as a draft: a type that opts in (<see cref="UsesDraftDensity"/>),
+    /// during an edit (persistence deferred), with <see cref="DraftWhileDeferred"/> on.
+    /// </summary>
+    protected bool IsDraftBake => s_deferPersist && UsesDraftDensity && DraftWhileDeferred;
+
     /// <summary>Adds the primitives this one is built from (a Boolean Result's inputs, a compound's parts).</summary>
     protected virtual void CollectGeometryInputs(List<GreyPrimitive> inputs) { }
     static readonly System.Collections.Generic.HashSet<GreyPrimitive> s_deferredPersist =
@@ -501,10 +507,20 @@ public abstract class GreyPrimitive : MonoBehaviour
     /// geometry drag begins.</summary>
     public static void BeginDeferredPersist() => s_deferPersist = true;
 
+    /// <summary>
+    /// Raised at the start of <see cref="EndDeferredPersist"/>, before it rebuilds anything. A handler
+    /// can still add primitives to that pass with <see cref="QueueDeferredRebuild"/>.
+    /// </summary>
+    public static event System.Action DeferredPersistEnding;
+
+    /// <summary>Adds a primitive to the ones the current deferral scope rebuilds when it closes.</summary>
+    public static void QueueDeferredRebuild(GreyPrimitive primitive) => s_deferredPersist.Add(primitive);
+
     /// <summary>Closes the deferral scope and bakes + persists every primitive touched during it,
     /// once each. Call when the drag finishes.</summary>
     public static void EndDeferredPersist()
     {
+        DeferredPersistEnding?.Invoke();
         s_deferPersist = false;
         var done = new HashSet<GreyPrimitive>();
         s_flushingDeferredPersist = true;

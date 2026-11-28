@@ -20,7 +20,7 @@ static partial class GPEdit
         ("MMB", "click face to hide / show"),
         ("RMB", "drag face to extrude linked / click edge to split"),
         ("RMB + Alt", "drag face to extrude unlinked"),
-        ("Alt while dragging", "symmetrical: opposite face / edge follows"),
+        ("Alt while dragging", "symmetrical: opposite face / edge / corner follows"),
     };
 
     static readonly (string input, string output)[] k_PipeHints =
@@ -52,13 +52,13 @@ static partial class GPEdit
 
     static readonly (string input, string output)[] k_LedgeHints =
     {
-        ("LMB", "click a face or edge to select / drag a face to resize / drag an edge to move it / drag an end along the road"),
+        ("LMB", "click a face, edge or corner to select / drag a face to resize / drag an edge or corner to move it / drag an end along the road"),
         ("Ctrl + LMB click", "add to / remove from the selection (drag a selected one to edit all)"),
         ("Ctrl + LMB on top / bottom", "tilt the ledge around the opposite face"),
-        ("Ctrl / Shift on edge drag", "alternative coordinates / axis lock"),
+        ("Ctrl / Shift on edge or corner drag", "alternative coordinates / axis lock"),
         ("MMB", "click a face or end to hide / show"),
         ("RMB", "drag a face or end to extrude a new ledge / click the top line or a long edge to split the ledge"),
-        ("Alt while dragging an edge", "symmetrical: opposite edge follows"),
+        ("Alt while dragging an edge or corner", "symmetrical: opposite edge / corner follows"),
     };
 
     static partial void DrawTooltip(SceneView sv, GreyPrimitive gp)

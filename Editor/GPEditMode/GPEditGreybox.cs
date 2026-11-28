@@ -6,12 +6,12 @@ using UnityEngine.Pool;
 
 /// <summary>
 /// Greybox editing in the coordinate frame shown by the hovered control. A drag is led by the
-/// pressed face or edge; when that element is part of the sub-selection, every selected element
-/// of its kind takes part, on any number of boxes.
+/// pressed face, edge or corner; when that element is part of the sub-selection, every selected
+/// element of its kind takes part, on any number of boxes.
 /// </summary>
 static partial class GPEdit
 {
-    enum GbDrag { None, Edge, FaceNormal, Extrude }
+    enum GbDrag { None, Edge, FaceNormal, Extrude, Vertex }
 
     /// <summary>
     /// Eight corners moved by a face or edge drag (a box's corners, a ledge's corner offsets). Corner
@@ -49,14 +49,14 @@ static partial class GPEdit
         public Greybox box;
     }
 
-    /// <summary>One face or edge taking part in a move. Element 0 of the list is the lead: the pressed one.</summary>
+    /// <summary>One face, edge or corner taking part in a move. Element 0 of the list is the lead: the pressed one.</summary>
     struct GbDragElement
     {
         public GbDragBox box;
-        public int index;                   // face or edge index
+        public int index;                   // face, edge or corner index
         public CoordinateFollower follower; // movement of a non-lead element
         public Vector3 local;               // this event's movement in box local space
-        public int mirrorAxes;              // edge symmetry: local axis bits of the partner edge; 0 = not picked
+        public int mirrorAxes;              // edge / corner symmetry: local axis bits of the partner; 0 = not picked
     }
 
     /// <summary>One face being extruded. Element 0 of the list is the lead.</summary>
@@ -79,6 +79,7 @@ static partial class GPEdit
     static int       s_gbUndoGroup;
 
     static int s_gbEdge; // lead edge
+    static int s_gbVertex; // lead corner
     static int s_gbFace; // lead face
     static CoordinateDrag s_gbCoordinates;
 
@@ -101,15 +102,17 @@ static partial class GPEdit
         if (s_gbDrag != GbDrag.None) { HandleGreyboxDrag(e, sv); return; }
 
         gb.GetWorldCorners(s_gbWc);
+        // Face handles win over corners, corners over edges.
         int hoverFace = HitGreyboxFaceHandle(gb, e.mousePosition);
-        int hoverEdge = hoverFace >= 0 ? -1 : HitGreyboxOutlineEdge(gb, e.mousePosition);
+        int hoverVertex = hoverFace >= 0 ? -1 : HitGreyboxCorner(e.mousePosition);
+        int hoverEdge = hoverFace >= 0 || hoverVertex >= 0 ? -1 : HitGreyboxOutlineEdge(gb, e.mousePosition);
 
         if (e.type == EventType.MouseDown && (!e.alt || (e.button == 1 && hoverFace >= 0))
             && (e.button == 0 || e.button == 1 || e.button == 2))
-            BeginGreybox(sv, e, gb, hoverFace, hoverEdge);
+            BeginGreybox(sv, e, gb, hoverFace, hoverEdge, hoverVertex);
 
         if (e.type == EventType.Repaint)
-            DrawGreybox(gb, hoverFace, hoverEdge, s_gbHoverTint);
+            DrawGreybox(gb, hoverFace, hoverEdge, s_gbHoverTint, hoverVertex);
 
         if (e.type == EventType.MouseMove || e.type == EventType.KeyDown || e.type == EventType.KeyUp)
             sv.Repaint();
@@ -167,6 +170,19 @@ static partial class GPEdit
         return best;
     }
 
+    /// <summary>Corner of the box in s_gbWc under the cursor, or -1.</summary>
+    static int HitGreyboxCorner(Vector2 mousePos)
+    {
+        int best = -1;
+        float bestDist = GPEditShared.CornerPx;
+        for (int corner = 0; corner < 8; corner++)
+        {
+            float dist = Vector2.Distance(mousePos, HandleUtility.WorldToGUIPoint(s_gbWc[corner]));
+            if (dist < bestDist) { bestDist = dist; best = corner; }
+        }
+        return best;
+    }
+
     /// <summary>True when at least one of the edge's two faces is visible (drawn full-strength; edges of only-hidden faces are dimmed).</summary>
     static bool IsOutlineEdge(Greybox gb, int edge)
     {
@@ -202,8 +218,14 @@ static partial class GPEdit
 
     // ─── Begin ──────────────────────────────────────────────────
 
-    static void BeginGreybox(SceneView sv, Event e, Greybox gb, int hoverFace, int hoverEdge)
+    static void BeginGreybox(SceneView sv, Event e, Greybox gb, int hoverFace, int hoverEdge, int hoverVertex)
     {
+        if (hoverVertex >= 0)
+        {
+            // LMB: a click selects the corner, a drag moves it (GPEditSubSelection.cs).
+            if (e.button == 0) BeginSubPress(e, gb, SubKind.BoxVertex, hoverVertex);
+            return;
+        }
         if (hoverFace >= 0)
         {
             if (e.button == 2) { BeginPrimitiveClick(sv, e, gb, ClickAction.ToggleFace, hoverFace); return; }
@@ -263,45 +285,49 @@ static partial class GPEdit
     static Vector3 GreyboxAxisWorldDir(Transform t, int axis)
         => t.TransformVector(axis == 0 ? Vector3.right : axis == 1 ? Vector3.up : Vector3.forward).normalized;
 
-    static EditCoordinates GreyboxElementCoordinates(Greybox gb, bool face, int index, bool local)
-        => face ? GreyboxFaceCoordinates(gb, index, local) : GreyboxEdgeCoordinates(gb, index, local);
+    static EditCoordinates GreyboxElementCoordinates(Greybox gb, GbDrag drag, int index, bool local)
+        => drag == GbDrag.FaceNormal ? GreyboxFaceCoordinates(gb, index, local)
+            : drag == GbDrag.Vertex ? GreyboxVertexCoordinates(gb, index, local)
+            : GreyboxEdgeCoordinates(gb, index, local);
 
     /// <summary>
-    /// Starts a face or edge move led by the pressed element. When that element is selected,
+    /// Starts a face, edge or corner move led by the pressed element. When that element is selected,
     /// every selected element of the same kind moves with it. Expects s_gbWc to hold the lead
     /// box's world corners; the caller binds the control.
     /// </summary>
     static void StartGreyboxMove(Greybox gb, GbDrag drag, int index, Vector2 mousePos)
     {
-        bool face = drag == GbDrag.FaceNormal;
-        string name = face ? "Greybox Move Face" : "Greybox Edge Move";
+        bool face = drag == GbDrag.FaceNormal, vertex = drag == GbDrag.Vertex;
+        string name = face ? "Greybox Move Face" : vertex ? "Greybox Move Corner" : "Greybox Edge Move";
         BeginGreyboxUndo(gb, name);
         s_gbDrag = drag;
         if (face) s_gbFace = index;
+        else if (vertex) s_gbVertex = index;
         else s_gbEdge = index;
 
         Vector3 anchor;
         if (face) anchor = GreyboxFaceCenter(index);
+        else if (vertex) anchor = s_gbWc[index];
         else
         {
             int[] corners = GPEditShared.EdgeCornerIndices[index];
             anchor = GPEditShared.ClosestPointOnSegmentToScreenPos(s_gbWc[corners[0]], s_gbWc[corners[1]], mousePos);
         }
         s_gbCoordinates.Begin(anchor, mousePos,
-            GreyboxElementCoordinates(gb, face, index, false), GreyboxElementCoordinates(gb, face, index, true));
+            GreyboxElementCoordinates(gb, drag, index, false), GreyboxElementCoordinates(gb, drag, index, true));
 
         s_gbDragBoxes.Clear();
         s_gbDragElements.Clear();
-        AddGreyboxDragElement(gb, face, index, true, name);
-        SubKind kind = face ? SubKind.BoxFace : SubKind.BoxEdge;
+        AddGreyboxDragElement(gb, drag, index, true, name);
+        SubKind kind = face ? SubKind.BoxFace : vertex ? SubKind.BoxVertex : SubKind.BoxEdge;
         if (IsSubSelected(gb, kind, index))
             foreach (var element in s_subSelection)
                 if (!element.Matches(gb, kind, index))
-                    AddGreyboxDragElement((Greybox)element.target, face, element.index, false, name);
+                    AddGreyboxDragElement((Greybox)element.target, drag, element.index, false, name);
         gb.GetWorldCorners(s_gbWc);
     }
 
-    static void AddGreyboxDragElement(Greybox gb, bool face, int index, bool lead, string undoName)
+    static void AddGreyboxDragElement(Greybox gb, GbDrag drag, int index, bool lead, string undoName)
     {
         GbDragBox dragBox = null;
         foreach (var known in s_gbDragBoxes)
@@ -319,7 +345,7 @@ static partial class GPEdit
         {
             // Local coordinates are read from the box's world corners.
             gb.GetWorldCorners(s_gbWc);
-            element.follower.Begin(GreyboxElementCoordinates(gb, face, index, true), ref s_gbCoordinates);
+            element.follower.Begin(GreyboxElementCoordinates(gb, drag, index, true), ref s_gbCoordinates);
         }
         s_gbDragElements.Add(element);
     }
@@ -344,11 +370,15 @@ static partial class GPEdit
         // keeps the drag updating off-window and lets the release register wherever it happens.
         EventType type = e.type == EventType.Ignore ? e.rawType : e.type;
 
-        if ((type == EventType.MouseDrag && e.button == s_gbButton)
-            || type == EventType.KeyDown || type == EventType.KeyUp)
+        bool mouseDrag = type == EventType.MouseDrag && e.button == s_gbButton;
+        if (mouseDrag || type == EventType.KeyDown || type == EventType.KeyUp)
         {
-            ApplyGreyboxDrag(e.mousePosition);
-            sv.Repaint();
+            // A key event re-applies the drag only when it changes Ctrl / Shift / Alt, not on every repeat of a held key.
+            if (DragModifiersChanged(e) || mouseDrag)
+            {
+                ApplyGreyboxDrag(e.mousePosition);
+                sv.Repaint();
+            }
             e.Use();
             return;
         }
@@ -365,7 +395,8 @@ static partial class GPEdit
             s_gbTarget.GetWorldCorners(s_gbWc);
             int face = (s_gbDrag == GbDrag.FaceNormal || s_gbDrag == GbDrag.Extrude) ? s_gbFace : -1;
             int edge = s_gbDrag == GbDrag.Edge ? s_gbEdge : -1;
-            DrawGreybox(s_gbTarget, face, edge, operandIndex);
+            int vertex = s_gbDrag == GbDrag.Vertex ? s_gbVertex : -1;
+            DrawGreybox(s_gbTarget, face, edge, operandIndex, vertex);
             DrawGreyboxSymmetryHighlight();
         }
     }
@@ -375,21 +406,23 @@ static partial class GPEdit
         switch (s_gbDrag)
         {
             case GbDrag.Edge:
+            case GbDrag.Vertex:
             case GbDrag.FaceNormal: ApplyGreyboxMove(mousePos);    break;
             case GbDrag.Extrude:    ApplyGreyboxExtrude(mousePos); break;
         }
     }
 
     /// <summary>
-    /// Moves every dragged face or edge. The lead follows the cursor; in Local the others move
-    /// along their own axes by the same distances and offsets add up on shared corners, in
+    /// Moves every dragged face, edge or corner. The lead follows the cursor; in Local the others
+    /// move along their own axes by the same distances and offsets add up on shared corners, in
     /// Global they all move by the lead's world offset. A symmetric drag (Alt) also moves each
-    /// element's opposite: the opposite face by the reversed offset, or the partner edge.
+    /// element's opposite: the opposite face by the reversed offset, the partner edge, or the
+    /// corner across the box along the dominant movement axis.
     /// </summary>
     static void ApplyGreyboxMove(Vector2 mousePos)
     {
         Vector3 leadWorld = s_gbCoordinates.Update(mousePos);
-        bool face = s_gbDrag == GbDrag.FaceNormal;
+        bool face = s_gbDrag == GbDrag.FaceNormal, vertex = s_gbDrag == GbDrag.Vertex;
         bool sum = s_gbCoordinates.LocalMode;
         foreach (var dragBox in s_gbDragBoxes)
         {
@@ -402,8 +435,12 @@ static partial class GPEdit
             var element = s_gbDragElements[i];
             Vector3 world = i == 0 ? leadWorld : element.follower.Update(ref s_gbCoordinates);
             element.local = element.box.box.transform.InverseTransformVector(world);
-            int[] corners = face ? GPEditShared.FaceCornerIndices[element.index] : GPEditShared.EdgeCornerIndices[element.index];
-            foreach (int corner in corners) AddCornerDragOffset(element.box, corner, element.local, true, sum);
+            if (vertex) AddCornerDragOffset(element.box, element.index, element.local, true, sum);
+            else
+            {
+                int[] corners = face ? GPEditShared.FaceCornerIndices[element.index] : GPEditShared.EdgeCornerIndices[element.index];
+                foreach (int corner in corners) AddCornerDragOffset(element.box, corner, element.local, true, sum);
+            }
             s_gbDragElements[i] = element;
         }
 
@@ -416,6 +453,15 @@ static partial class GPEdit
             {
                 foreach (int corner in GPEditShared.FaceCornerIndices[element.index ^ 1])
                     AddCornerDragOffset(element.box, corner, -element.local, false, sum);
+            }
+            else if (vertex)
+            {
+                if (element.mirrorAxes == 0)
+                    element.mirrorAxes = PickVertexMirrorAxis(
+                        Vector3.Scale(element.local, element.box.box.transform.lossyScale), s_gbCoordinates.anchor);
+                if (element.mirrorAxes != 0)
+                    AddCornerDragOffset(element.box, element.index ^ element.mirrorAxes,
+                        MirrorEdgeDelta(element.local, element.mirrorAxes), false, sum);
             }
             else
             {
@@ -468,7 +514,20 @@ static partial class GPEdit
     }
 
     /// <summary>
-    /// Delta of the partner edge: reflected across the one mirror axis, or fully reversed for the
+    /// Axis bit (matching the corner index bits) a symmetric corner drag is mirrored across: the dominant
+    /// movement axis, so the corner across the element along that axis moves the opposite way. 0 while the
+    /// drag is too short to tell. <paramref name="scaledDelta"/> is the corner's movement along the three
+    /// axes in world units; <paramref name="anchor"/> sizes the threshold.
+    /// </summary>
+    static int PickVertexMirrorAxis(Vector3 scaledDelta, Vector3 anchor)
+    {
+        float x = Mathf.Abs(scaledDelta.x), y = Mathf.Abs(scaledDelta.y), z = Mathf.Abs(scaledDelta.z);
+        if (Mathf.Max(x, Mathf.Max(y, z)) < HandleUtility.GetHandleSize(anchor) * 0.02f) return 0;
+        return x >= y && x >= z ? 1 : y >= z ? 2 : 4;
+    }
+
+    /// <summary>
+    /// Delta of the partner edge or corner: reflected across the one mirror axis, or fully reversed for the
     /// diagonally opposite edge so the box centre stays in place.
     /// </summary>
     static Vector3 MirrorEdgeDelta(Vector3 localDelta, int mirrorAxes)
@@ -866,6 +925,11 @@ static partial class GPEdit
                 Handles.color = GPEditShared.OutlineHover;
                 Handles.DrawLine(s_gbWc[corners[0] ^ mirrorAxes], s_gbWc[corners[1] ^ mirrorAxes], 4f);
                 break;
+            case GbDrag.Vertex:
+                int mirrorAxis = s_gbDragElements.Count > 0 ? s_gbDragElements[0].mirrorAxes : 0;
+                if (mirrorAxis == 0) break; // partner corner not picked yet
+                GPEditShared.DrawDot(s_gbWc[s_gbVertex ^ mirrorAxis], GPEditShared.HandleHover, 0.055f);
+                break;
             case GbDrag.Extrude:
                 if (s_gbExtrusions.Count > 0 && s_gbExtrusions[0].mirror != null)
                     GPEditShared.DrawDot(GreyboxFaceCenter(s_gbFace ^ 1), GPEditShared.Create, 0.055f);
@@ -873,19 +937,20 @@ static partial class GPEdit
         }
     }
 
-    static void DrawGreybox(Greybox gb, int hoverFace, int hoverEdge, int operandIndex = -1)
+    static void DrawGreybox(Greybox gb, int hoverFace, int hoverEdge, int operandIndex = -1, int hoverVertex = -1)
     {
         int seamFaces = GreyboxSeamFaceMask(gb);
         Color tint = operandIndex <= 0 ? Color.white
             : Color.HSVToRGB(Mathf.Repeat(0.55f + (operandIndex - 1) * 0.618034f, 1f), 0.4f, 1f);
         float outlineWidth = operandIndex >= 0 && gb.GetComponentInParent<GreyBooleanResult>() != null && (hoverFace >= 0 || hoverEdge >= 0) ? 1.6f : 0f;
 
-        int selectedFaces = 0, selectedEdges = 0;
+        int selectedFaces = 0, selectedEdges = 0, selectedVertices = 0;
         foreach (var element in s_subSelection)
         {
             if (!ReferenceEquals(element.target, gb)) continue;
             if (element.kind == SubKind.BoxFace) selectedFaces |= 1 << element.index;
             else if (element.kind == SubKind.BoxEdge) selectedEdges |= 1 << element.index;
+            else if (element.kind == SubKind.BoxVertex) selectedVertices |= 1 << element.index;
         }
 
         if (s_gbDrag == GbDrag.None && hoverFace >= 0)
@@ -930,12 +995,14 @@ static partial class GPEdit
             Handles.DrawLine(s_gbWc[ec[0]], s_gbWc[ec[1]], selected ? 5f : ei == hoverEdge ? 4f : outlineWidth);
         }
 
-        if (hoverFace >= 0 || hoverEdge >= 0)
+        if (hoverFace >= 0 || hoverEdge >= 0 || hoverVertex >= 0)
         {
             if (s_gbDrag != GbDrag.None && gb == s_gbTarget)
                 s_gbCoordinates.Draw(s_gbCoordinates.anchor + s_gbCoordinates.delta);
             else if (hoverFace >= 0)
                 DrawCoordinates(GreyboxFaceCenter(hoverFace), GreyboxFaceCoordinates(gb, hoverFace, Tools.pivotRotation == PivotRotation.Local));
+            else if (hoverVertex >= 0)
+                DrawCoordinates(s_gbWc[hoverVertex], GreyboxVertexCoordinates(gb, hoverVertex, Tools.pivotRotation == PivotRotation.Local));
             else
             {
                 var corners = GPEditShared.EdgeCornerIndices[hoverEdge];
@@ -959,6 +1026,14 @@ static partial class GPEdit
                       :                     GPEditShared.HandleInactive;
             col.a *= front ? 1f : GPEditShared.BackfaceAlpha;
             GPEditShared.DrawDot(center, col, (selected ? 0.08f : 0.05f) * (front ? 1.1f : 0.85f));
+        }
+
+        // Corner handles: small, so they do not crowd the face handles.
+        for (int corner = 0; corner < 8; corner++)
+        {
+            bool selected = (selectedVertices & (1 << corner)) != 0, hot = corner == hoverVertex;
+            Color col = selected ? GPEditShared.Selected : hot ? GPEditShared.HandleHover : GPEditShared.Vertex * tint;
+            GPEditShared.DrawDot(s_gbWc[corner], col, selected ? 0.06f : hot ? 0.05f : 0.03f);
         }
     }
 }

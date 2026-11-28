@@ -42,6 +42,9 @@ using UnityEngine;
 ///                       (not in Scale, where Shift belongs to Alt + Shift)
 ///   Leaving the Scene View window during a drag commits the operation
 ///
+/// Quick Transform's controls come before Grey Primitive Edit Mode's: while a mode key is held or an
+/// operation runs, Edit Mode hovers and starts nothing, and Quick Transform's gizmos are drawn over its.
+///
 /// Toggle on/off via the Editools toolbar button.
 /// Configure per-project via a QuickTransformConfig ScriptableObject asset.
 /// </summary>
@@ -127,6 +130,23 @@ static partial class QuickTransform
 
     /// <summary>True while W, E or R is held, i.e. Scene View clicks belong to Quick Transform.</summary>
     internal static bool ModeKeyHeld => wHeld || eHeld || rHeld;
+
+    /// <summary>
+    /// True while Quick Transform's controls take the Scene View cursor: a mode key is held or an
+    /// operation is under way. Other Scene View tools (Grey Primitive Edit Mode) hover and start nothing then.
+    /// </summary>
+    internal static bool OwnsInput => ModeKeyHeld || phase != Phase.Idle;
+
+    /// <summary>
+    /// Moves Quick Transform's Scene View hook behind every hook added so far, so its gizmos are drawn
+    /// over theirs. A tool whose gizmos Quick Transform's must cover calls this after adding its own hook.
+    /// </summary>
+    internal static void DrawOverEarlierHooks()
+    {
+        if (!s_subscribed) return;
+        SceneView.duringSceneGui -= OnSceneGUI;
+        SceneView.duringSceneGui += OnSceneGUI;
+    }
     static bool rmbHeld;
     static double modeKeyDownTime;   // EditorApplication.timeSinceStartup when mode key first pressed
     static Mode suppressKeyUpFor;

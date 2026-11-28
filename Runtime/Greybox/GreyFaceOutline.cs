@@ -109,10 +109,12 @@ internal sealed class GreyFaceOutline
     /// Clips the outline by a grid fitted to it and triangulates every piece. Grid lines pass through the
     /// outline's corners, the gaps between them are filled at the target cell size (outline units per axis;
     /// 0 = no interior lines) and grid points near a cut edge are pulled onto it, so no cell leaves a sliver
-    /// along the outline. Output vertices are deduplicated.
+    /// along the outline. Output vertices are deduplicated. <paramref name="fixedColumns"/> are X
+    /// coordinates (outline units) that always get a grid line, whatever the targets, and whose grid points
+    /// never leave it: where the surface bends, so no triangle spans a bend.
     /// </summary>
     public bool TryTriangulate(double targetA, double targetB,
-        out List<IntPoint> vertices, out List<int> triangles, out string error)
+        out List<IntPoint> vertices, out List<int> triangles, out string error, List<long> fixedColumns = null)
     {
         vertices = new List<IntPoint>(64);
         triangles = new List<int>(128);
@@ -120,9 +122,9 @@ internal sealed class GreyFaceOutline
         try
         {
             var contours = AllContours(_faces);
-            var columns = FittedLines(contours, true, Bounds.left, Bounds.right, targetA);
+            var columns = FittedLines(contours, true, Bounds.left, Bounds.right, targetA, fixedColumns);
             var rows = FittedLines(contours, false, Bounds.top, Bounds.bottom, targetB);
-            var grid = FitGrid(columns, rows, contours, k_SnapFraction * Math.Min(targetA, targetB));
+            var grid = FitGrid(columns, rows, contours, k_SnapFraction * Math.Min(targetA, targetB), fixedColumns);
             using var vertexLease = DictionaryPool<IntPoint, int>.Get(out var vertexIds);
             if (!MeshFaces(_faces, grid, columns.Count, rows.Count, vertexIds, vertices, triangles))
             { error = "Face outline could not be completely triangulated."; return false; }
@@ -152,28 +154,47 @@ internal sealed class GreyFaceOutline
     const double k_SnapFraction = 0.25d;
 
     /// <summary>
-    /// Sorted grid lines along one axis: the bounds, every outline corner coordinate (merged when closer than
-    /// half a cell) and evenly spaced fill lines in the gaps at <paramref name="target"/> cell size.
+    /// Sorted grid lines along one axis: the bounds, the <paramref name="fixedLines"/> inside them, every
+    /// outline corner coordinate (merged when closer than half a cell to a line before it, a bound or a
+    /// fixed line) and evenly spaced fill lines in the gaps at <paramref name="target"/> cell size.
     /// </summary>
-    static List<long> FittedLines(List<List<IntPoint>> contours, bool alongX, long min, long max, double target)
+    static List<long> FittedLines(List<List<IntPoint>> contours, bool alongX, long min, long max, double target,
+        List<long> fixedLines = null)
     {
-        var lines = new List<long>(16) { min };
-        if (target > 0d && max > min)
+        // The bounds and the fixed lines always stay; corners and fill lines are fitted between each two of them.
+        var stops = new List<long>(4) { min };
+        if (fixedLines != null && max > min)
         {
-            using var cornerLease = ListPool<long>.Get(out var corners);
-            foreach (var contour in contours)
-                foreach (var p in contour) corners.Add(alongX ? p.X : p.Y);
-            corners.Sort();
-            double merge = target * k_MergeFraction;
-            foreach (long corner in corners)
+            using var sortedLease = ListPool<long>.Get(out var sorted);
+            sorted.AddRange(fixedLines);
+            sorted.Sort();
+            foreach (long line in sorted)
+                if (line > stops[stops.Count - 1] && line < max) stops.Add(line);
+        }
+        stops.Add(max);
+        if (!(target > 0d && max > min)) return stops;
+
+        using var cornerLease = ListPool<long>.Get(out var corners);
+        foreach (var contour in contours)
+            foreach (var p in contour) corners.Add(alongX ? p.X : p.Y);
+        corners.Sort();
+        double merge = target * k_MergeFraction;
+        var filled = new List<long>(stops.Count * 4) { min };
+        using var lineLease = ListPool<long>.Get(out var lines);
+        int next = 0;
+        for (int stop = 0; stop + 1 < stops.Count; stop++)
+        {
+            long start = stops[stop], end = stops[stop + 1];
+            lines.Clear();
+            lines.Add(start);
+            for (; next < corners.Count && corners[next] < end; next++)
             {
-                if (corner - lines[lines.Count - 1] < merge) continue;
-                if (max - corner < merge) break;
+                long corner = corners[next];
+                if (corner - lines[lines.Count - 1] < merge || end - corner < merge) continue;
                 lines.Add(corner);
             }
-            lines.Add(max);
+            lines.Add(end);
             // Fill every gap evenly at the target size (one cell when the gap is below 1.5 cells).
-            var filled = new List<long>(lines.Count * 2) { min };
             for (int i = 0; i + 1 < lines.Count; i++)
             {
                 long from = lines[i], to = lines[i + 1];
@@ -182,19 +203,18 @@ internal sealed class GreyFaceOutline
                     filled.Add(from + (long)Math.Round((to - from) * (s / (double)segments)));
                 filled.Add(to);
             }
-            return filled;
         }
-        lines.Add(max);
-        return lines;
+        return filled;
     }
 
     /// <summary>
     /// Grid points (row-major, <c>rows x columns</c>) at the line crossings, each pulled onto the nearest
     /// outline corner, else the nearest outline edge, within <paramref name="snap"/>. Points on the bounds
-    /// only slide along their bound, so the cells still tile the whole outline. Any cell the snapping would
-    /// fold or flatten gets its corners back on the lines.
+    /// only slide along their bound, so the cells still tile the whole outline; points on a fixed column
+    /// only slide along it. Any cell the snapping would fold or flatten gets its corners back on the lines.
     /// </summary>
-    static IntPoint[] FitGrid(List<long> columns, List<long> rows, List<List<IntPoint>> contours, double snap)
+    static IntPoint[] FitGrid(List<long> columns, List<long> rows, List<List<IntPoint>> contours, double snap,
+        List<long> fixedColumns = null)
     {
         int width = columns.Count, height = rows.Count;
         var grid = new IntPoint[width * height];
@@ -209,6 +229,8 @@ internal sealed class GreyFaceOutline
             for (int x = 0; x < width; x++)
             {
                 bool onColumnBound = x == 0 || x == width - 1, onRowBound = y == 0 || y == height - 1;
+                // A fixed column holds its points like a bound does.
+                onColumnBound |= fixedColumns != null && fixedColumns.Contains(columns[x]);
                 if (onColumnBound && onRowBound) continue;
                 var p = grid[y * width + x];
                 IntPoint best = p;

@@ -586,9 +586,16 @@ static partial class GPEdit
         // keeps the drag updating off-window and lets the release register wherever it happens.
         EventType type = e.type == EventType.Ignore ? e.rawType : e.type;
 
-        if ((type == EventType.MouseDrag && e.button == s_spButton)
-            || type == EventType.KeyDown || type == EventType.KeyUp)
+        bool mouseDrag = type == EventType.MouseDrag && e.button == s_spButton;
+        // A key event re-applies the drag only when it changes Ctrl / Shift / Alt, not on every repeat of a held key.
+        if ((type == EventType.KeyDown || type == EventType.KeyUp) && !mouseDrag && !DragModifiersChanged(e))
         {
+            e.Use();
+            return;
+        }
+        if (mouseDrag || type == EventType.KeyDown || type == EventType.KeyUp)
+        {
+            DragModifiersChanged(e);
             // Meshes are persisted once at the end of the drag; Booleans the spline feeds are re-cut in draft meanwhile.
             if (!s_spPersistDeferred && !GreyPrimitive.IsPersistenceDeferred)
             {

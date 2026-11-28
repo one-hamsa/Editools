@@ -225,6 +225,42 @@ static partial class GPEdit
     }
 
     /// <summary>
+    /// Coordinates of a box corner, from the three axes that meet there. Local = along the three edges at
+    /// the corner, continuing each one out of the box; Global = the box's own axes. The two more horizontal
+    /// axes are the plane the corner moves in; Ctrl = the most vertical one. Expects s_gbWc to hold the
+    /// box's world corners.
+    /// </summary>
+    static EditCoordinates GreyboxVertexCoordinates(Greybox box, int corner, bool local)
+    {
+        Vector3 x = GreyboxAxisWorldDir(box.transform, 0);
+        Vector3 y = GreyboxAxisWorldDir(box.transform, 1);
+        Vector3 z = GreyboxAxisWorldDir(box.transform, 2);
+        if (local)
+        {
+            // A collapsed edge has no direction; the box axis stands in for it.
+            Vector3 alongX = s_gbWc[corner] - s_gbWc[corner ^ 1];
+            Vector3 alongY = s_gbWc[corner] - s_gbWc[corner ^ 2];
+            Vector3 alongZ = s_gbWc[corner] - s_gbWc[corner ^ 4];
+            if (alongX.sqrMagnitude > 1e-12f) x = alongX.normalized;
+            if (alongY.sqrMagnitude > 1e-12f) y = alongY.normalized;
+            if (alongZ.sqrMagnitude > 1e-12f) z = alongZ.normalized;
+        }
+        return VertexCoordinates(x, y, z);
+    }
+
+    /// <summary>
+    /// Corner coordinates from the three unit axes that meet at a corner: the two more horizontal ones span
+    /// the plane the corner moves in, the most vertical one (by world up) is the Ctrl axis.
+    /// </summary>
+    static EditCoordinates VertexCoordinates(Vector3 a, Vector3 b, Vector3 c)
+    {
+        float verticalA = Mathf.Abs(a.y), verticalB = Mathf.Abs(b.y), verticalC = Mathf.Abs(c.y);
+        if (verticalA >= verticalB && verticalA >= verticalC) return EditCoordinates.Surface(b, c, a);
+        if (verticalB >= verticalC) return EditCoordinates.Surface(a, c, b);
+        return EditCoordinates.Surface(a, b, c);
+    }
+
+    /// <summary>
     /// Banking handle coordinates: along the cross-section's up axis (Global: world up); Ctrl = the
     /// horizontal plane (Global: world XZ; Local: the handle's banking and tangent axes).
     /// </summary>

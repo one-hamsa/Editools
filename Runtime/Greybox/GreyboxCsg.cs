@@ -121,16 +121,23 @@ enum CsgSourceKind
 }
 
 /// <summary>
-/// One triangle of a curved Boolean input (a Greyroad), with the vertex data its CSG fragments are
-/// rendered with. A curved surface has no single frame to rebuild it in, as a box face has, so each
-/// fragment takes its normals and UVs from its source triangle by position.
+/// One piece of a curved Boolean input (a Greyroad) with the vertex data its surface is rendered with.
+/// A curved surface has no single frame to rebuild it in, as a box face has. A quad is the bilinear
+/// patch p0 (0, 0), p1 (1, 0), p2 (1, 1), p3 (0, 1), which the CSG sees as the triangles (p0, p1, p2)
+/// and (p0, p2, p3). Quads with the same <see cref="strip"/> are joined edge to edge along their first
+/// axis (p1-p2 of one is p0-p3 of the next) and are rebuilt together after the cut: their fragments are
+/// merged and meshed as one grid. A triangle (p0, p1, p2) is rendered as it is.
 /// </summary>
-struct CsgSourceTriangle
+struct CsgSourcePatch
 {
-    public Vector3 a, b, c;
-    public Vector3 normalA, normalB, normalC;
-    public Vector2 uvA, uvB, uvC;
-    public int surface; // triangles with the same value form one smooth surface of the input
+    public Vector3 p0, p1, p2, p3;
+    public Vector3 n0, n1, n2, n3;
+    public Vector2 uv0, uv1, uv2, uv3;
+    public bool quad;
+    public int strip;      // quad: id of the strip it belongs to
+    public int stripIndex; // quad: its place in the strip, from 0
+    public int cellsA, cellsB; // quad: grid cells an uncut quad is rendered with, along p0-p1 and along p0-p3
+    public int surface;    // pieces with the same value form one smooth surface of the input
     public CsgSourceKind kind;
 }
 

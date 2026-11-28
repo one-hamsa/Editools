@@ -213,6 +213,7 @@ public class GreyPrimitiveEditor : Editor
 
     void RebuildAndSyncTargets()
     {
+        GreyBooleanOrchestrator.DeferWhileControlHeld();
         foreach (var t in targets)
             if (t is GreyPrimitive p)
             {
@@ -231,6 +232,7 @@ public class GreyPrimitiveEditor : Editor
     internal static void RebuildPrimitiveAndDependents(GreyPrimitive prim)
     {
         if (prim == null) return;
+        GreyBooleanOrchestrator.DeferWhileControlHeld();
         prim.RebuildMesh();
         GreyBooleanOrchestrator.Sync(prim);       // reconcile prim's own boolean (a changed/cleared operator)
         // Re-bake any result that references prim, up the chain. A road's rebuild above already did.

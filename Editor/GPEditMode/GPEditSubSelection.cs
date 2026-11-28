@@ -4,8 +4,8 @@ using UnityEditor;
 using UnityEngine;
 
 /// <summary>
-/// Sub-object selection for Grey Primitive Edit Mode. Box faces and edges, spline vertices with
-/// their Bezier and banking handles, and ledge faces and edges can be selected: an LMB click selects one,
+/// Sub-object selection for Grey Primitive Edit Mode. Box faces, edges and corners, spline vertices with
+/// their Bezier and banking handles, and ledge faces, edges and corners can be selected: an LMB click selects one,
 /// Ctrl + click adds or removes one of the same kind, and a plain LMB click on nothing clears the
 /// selection. The selection spans every selected primitive and holds one kind at a time.
 ///
@@ -16,7 +16,7 @@ using UnityEngine;
 /// </summary>
 static partial class GPEdit
 {
-    enum SubKind { None, BoxFace, BoxEdge, SplineVertex, SplineBezier, SplineBanking, LedgeFace, LedgeEdge }
+    enum SubKind { None, BoxFace, BoxEdge, BoxVertex, SplineVertex, SplineBezier, SplineBanking, LedgeFace, LedgeEdge, LedgeVertex }
 
     struct SubElement
     {
@@ -162,10 +162,13 @@ static partial class GPEdit
         {
             case SubKind.BoxFace:
             case SubKind.BoxEdge:
+            case SubKind.BoxVertex:
             {
                 var box = (Greybox)target;
                 box.GetWorldCorners(s_gbWc);
-                StartGreyboxMove(box, press.element.kind == SubKind.BoxFace ? GbDrag.FaceNormal : GbDrag.Edge, index, press.mouse);
+                GbDrag drag = press.element.kind == SubKind.BoxFace ? GbDrag.FaceNormal
+                    : press.element.kind == SubKind.BoxVertex ? GbDrag.Vertex : GbDrag.Edge;
+                StartGreyboxMove(box, drag, index, press.mouse);
                 s_gbTarget = box;
                 s_gbButton = 0;
                 s_gbControlId = press.control;
@@ -199,13 +202,14 @@ static partial class GPEdit
                 break;
             }
             case SubKind.LedgeEdge:
+            case SubKind.LedgeVertex:
             {
                 var ledge = (Greyroad)target;
                 // Legitimate filter: the ledge was unlinked or lost its source during the press.
                 if (!ledge.IsLedge) return;
                 ledge.GetPathFramesWorld(s_ldFrames);
                 if (s_ldFrames.Count < 2) return;
-                BeginLedgeEdgeDrag(ledge, index, press.mouse);
+                BeginLedgeEdgeDrag(ledge, index, press.mouse, press.element.kind == SubKind.LedgeVertex);
                 s_ldButton = 0;
                 s_ldControl = press.control;
                 break;

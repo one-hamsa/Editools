@@ -109,17 +109,19 @@ public class GreyBooleanResult : GreyPrimitive
     [NonSerialized] bool[]   _bakedActiveFaces;
     [NonSerialized] float    _bakedUvScale;
 
-    /// <summary>A source triangle of a curved input, in this result's local space, and the tag it stands for.</summary>
+    /// <summary>A source patch of a curved input, in this result's local space, and the tag it stands for.</summary>
     struct Source
     {
-        public CsgSourceTriangle triangle;
+        public CsgSourcePatch patch;
         public int role;
     }
 
-    // Source triangles the polygons of _bakedSolid tagged k_SourceBase + index refer to; rebuilt with it.
+    // Source patches the polygons of _bakedSolid tagged k_SourceBase + index refer to; rebuilt with it.
     [NonSerialized] List<Source> _sources = new List<Source>();
-    // Surface ids handed out so far; each curved input gets its own range, so fragments of two inputs never share vertices.
+    // Surface and strip ids handed out so far; each curved input gets its own ranges, so two inputs never
+    // share vertices or a strip.
     [NonSerialized] int _sourceSurfaces;
+    [NonSerialized] int _sourceStrips;
 #endif
 
     protected override void GenerateMesh(Mesh mesh)
@@ -160,6 +162,7 @@ public class GreyBooleanResult : GreyPrimitive
         _opPartLocal = null;
         _sources.Clear();
         _sourceSurfaces = 0;
+        _sourceStrips = 0;
 
         // A road cut once or several times in a row is computed from the road itself (see ComputeRoadChainSolid).
         var chain = new List<GreyBooleanResult>(4);
@@ -376,66 +379,89 @@ public class GreyBooleanResult : GreyPrimitive
 
     /// <summary>
     /// Adds a road's closed solid, built from its rings instead of its render mesh, so hidden faces and
-    /// gaps still give a closed shape. Every triangle becomes a source, so its fragments keep the road's
+    /// gaps still give a closed shape. Every piece becomes a source, so the surface keeps the road's
     /// normals and UVs. With <paramref name="regions"/> (bounds in this result's local space) only the part
-    /// of the road near any of them is added; the rest goes to <paramref name="untouched"/> when given, else is left out.
+    /// of the road near any of them is added, as strips of quads the mesh pass rebuilds after the cut; the
+    /// rest goes to <paramref name="untouched"/> when given, else is left out.
     /// </summary>
     void AddRoadPolygons(List<CsgPolygon> dst, Greyroad road, int role, List<Bounds> regions, List<CsgPolygon> untouched)
     {
         Matrix4x4 toLocal = transform.worldToLocalMatrix * road.transform.localToWorldMatrix;
-        var inside = new List<CsgSourceTriangle>();
-        var outside = untouched != null ? new List<CsgSourceTriangle>() : null;
-        // The Subject is rendered from these triangles, so it takes the road's own subdivision; a cutter has no use for it.
-        road.AddSolidTriangles(toLocal, regions, role == k_SubjectBodyTag, inside, outside);
+        var inside = new List<CsgSourcePatch>();
+        var outside = untouched != null ? new List<CsgSourcePatch>() : null;
+        // A cutter's own rings are never seen, so it is sampled at the result's cell size: the cut it
+        // leaves is then divided as evenly as the rest of the result.
+        float density = ComputeEffectiveDensity();
+        float ringSpacing = role == k_OperatorBodyTag && density > 0f ? 1f / density : 0f;
+        road.AddSolidPatches(toLocal, regions, IsDraftBake, ringSpacing, inside, outside);
 
-        int surfaceBase = _sourceSurfaces;
+        int surfaceBase = _sourceSurfaces, stripBase = _sourceStrips;
         _sourceSurfaces += 6;
+        foreach (var patch in inside) _sourceStrips = Mathf.Max(_sourceStrips, stripBase + patch.strip + 1);
         Matrix4x4 normalToLocal = toLocal.inverse.transpose;
         bool reverse = ReversesWinding(road.transform);
-        AddSources(dst, inside, toLocal, normalToLocal, reverse, role, surfaceBase);
-        if (outside != null) AddSources(untouched, outside, toLocal, normalToLocal, reverse, role, surfaceBase);
+        AddSources(dst, inside, toLocal, normalToLocal, reverse, role, surfaceBase, stripBase);
+        if (outside != null) AddSources(untouched, outside, toLocal, normalToLocal, reverse, role, surfaceBase, stripBase);
     }
 
-    void AddSources(List<CsgPolygon> dst, List<CsgSourceTriangle> triangles, Matrix4x4 toLocal, Matrix4x4 normalToLocal,
-        bool reverse, int role, int surfaceBase)
+    void AddSources(List<CsgPolygon> dst, List<CsgSourcePatch> patches, Matrix4x4 toLocal, Matrix4x4 normalToLocal,
+        bool reverse, int role, int surfaceBase, int stripBase)
     {
-        foreach (var source in triangles)
+        foreach (var source in patches)
         {
             // A hidden face still closes the solid; only the Subject's own hidden faces stay unrendered.
             int sourceRole = role;
             if (role == k_SubjectBodyTag && source.kind == CsgSourceKind.Hidden) sourceRole = k_HiddenSubjectFace;
             else if (role == k_SubjectBodyTag && source.kind == CsgSourceKind.InternalCap) sourceRole = k_InternalCapRole;
-            int tag = AddSource(Transformed(source, toLocal, normalToLocal, reverse, surfaceBase), sourceRole, out var plane);
-            if (tag < 0) continue; // degenerate triangle
-            var t = _sources[tag - k_SourceBase].triangle;
-            dst.Add(new CsgPolygon(new List<Vector3>(3) { t.a, t.b, t.c }, tag, plane));
+            AddSourcePolygons(dst, Transformed(source, toLocal, normalToLocal, reverse, surfaceBase, stripBase), sourceRole, reverse);
         }
     }
 
-    /// <summary>Registers a source triangle given in this result's local space and returns its polygon tag, or -1 when it has no area.</summary>
-    int AddSource(CsgSourceTriangle triangle, int role, out CsgPlane plane)
+    /// <summary>
+    /// Registers a source patch given in this result's local space and, with a <paramref name="dst"/>, adds
+    /// its CSG polygons: the two triangles of a quad, under one tag, or the one triangle. A quad that a
+    /// mirroring transform turned over (<paramref name="reverseQuad"/>) keeps its corners and gets its
+    /// triangles wound the other way. Returns the tag, or -1 when the patch has no area.
+    /// </summary>
+    int AddSourcePolygons(List<CsgPolygon> dst, CsgSourcePatch patch, int role, bool reverseQuad = false)
     {
-        if (!CsgPlane.TryFromPoints(triangle.a, triangle.b, triangle.c, out plane)) return -1;
-        _sources.Add(new Source { triangle = triangle, role = role });
-        return k_SourceBase + _sources.Count - 1;
+        bool reverse = patch.quad && reverseQuad;
+        Vector3 a = reverse ? patch.p2 : patch.p1, b = reverse ? patch.p1 : patch.p2;
+        Vector3 c = reverse ? patch.p3 : patch.p2, d = reverse ? patch.p2 : patch.p3;
+        bool first = CsgPlane.TryFromPoints(patch.p0, a, b, out var firstPlane);
+        CsgPlane secondPlane = null;
+        bool second = patch.quad && CsgPlane.TryFromPoints(patch.p0, c, d, out secondPlane);
+        if (!first && !second) return -1;
+        _sources.Add(new Source { patch = patch, role = role });
+        int tag = k_SourceBase + _sources.Count - 1;
+        if (dst == null) return tag;
+        if (first) dst.Add(new CsgPolygon(new List<Vector3>(3) { patch.p0, a, b }, tag, firstPlane));
+        if (second) dst.Add(new CsgPolygon(new List<Vector3>(3) { patch.p0, c, d }, tag, secondPlane));
+        return tag;
     }
 
-    static CsgSourceTriangle Transformed(CsgSourceTriangle source, Matrix4x4 toLocal, Matrix4x4 normalToLocal, bool reverse, int surfaceBase)
+    static CsgSourcePatch Transformed(CsgSourcePatch source, Matrix4x4 toLocal, Matrix4x4 normalToLocal, bool reverse,
+        int surfaceBase, int stripBase)
     {
         var t = source;
-        t.a = toLocal.MultiplyPoint3x4(source.a);
-        t.b = toLocal.MultiplyPoint3x4(source.b);
-        t.c = toLocal.MultiplyPoint3x4(source.c);
-        t.normalA = normalToLocal.MultiplyVector(source.normalA).normalized;
-        t.normalB = normalToLocal.MultiplyVector(source.normalB).normalized;
-        t.normalC = normalToLocal.MultiplyVector(source.normalC).normalized;
+        t.p0 = toLocal.MultiplyPoint3x4(source.p0);
+        t.p1 = toLocal.MultiplyPoint3x4(source.p1);
+        t.p2 = toLocal.MultiplyPoint3x4(source.p2);
+        t.p3 = toLocal.MultiplyPoint3x4(source.p3);
+        t.n0 = normalToLocal.MultiplyVector(source.n0).normalized;
+        t.n1 = normalToLocal.MultiplyVector(source.n1).normalized;
+        t.n2 = normalToLocal.MultiplyVector(source.n2).normalized;
+        t.n3 = normalToLocal.MultiplyVector(source.n3).normalized;
         t.surface = surfaceBase + source.surface;
-        // A mirroring transform turns the triangle's winding over; the normals already map to the outward side.
-        if (reverse)
+        t.strip = stripBase + source.strip;
+        // A mirroring transform turns a triangle's winding over; the normals already map to the outward side.
+        // A quad keeps its corner order (its strip depends on it); its polygons are wound to match instead.
+        if (reverse && !t.quad)
         {
-            (t.b, t.c) = (t.c, t.b);
-            (t.normalB, t.normalC) = (t.normalC, t.normalB);
-            (t.uvB, t.uvC) = (t.uvC, t.uvB);
+            (t.p1, t.p2) = (t.p2, t.p1);
+            (t.n1, t.n2) = (t.n2, t.n1);
+            (t.uv1, t.uv2) = (t.uv2, t.uv1);
+            t.p3 = t.p2; t.n3 = t.n2; t.uv3 = t.uv2;
         }
         return t;
     }
@@ -610,9 +636,10 @@ public class GreyBooleanResult : GreyPrimitive
         bool reverse = ReversesWinding(src.transform);
         Matrix4x4 toLocal = transform.worldToLocalMatrix * src.transform.localToWorldMatrix;
         Matrix4x4 normalToLocal = toLocal.inverse.transpose;
-        // Source triangles of src's curved inputs are copied into this result's table, once each.
-        int surfaceBase = _sourceSurfaces;
+        // Source patches of src's curved inputs are copied into this result's table, once each.
+        int surfaceBase = _sourceSurfaces, stripBase = _sourceStrips;
         _sourceSurfaces += src._sourceSurfaces;
+        _sourceStrips += src._sourceStrips;
         using var copiedScope = DictionaryPool<int, int>.Get(out var copiedSources);
         foreach (var p in solid.polygons)
         {
@@ -627,7 +654,7 @@ public class GreyBooleanResult : GreyPrimitive
             Vector3 normal = normalToLocal.MultiplyVector(p.plane.normal).normalized;
             var plane = new CsgPlane(normal, Vector3.Dot(normal, toLocal.MultiplyPoint3x4(p.plane.normal * p.plane.w)));
 
-            // A fragment of a curved input is retagged by the role of its source triangle.
+            // A fragment of a curved input is retagged by the role of its source patch.
             bool curved = p.tag >= k_SourceBase;
             int sourceTag = curved ? src._sources[p.tag - k_SourceBase].role : p.tag;
             int tag;
@@ -646,11 +673,11 @@ public class GreyBooleanResult : GreyPrimitive
             {
                 if (!copiedSources.TryGetValue(p.tag, out int copied))
                 {
-                    var triangle = Transformed(src._sources[p.tag - k_SourceBase].triangle, toLocal, normalToLocal, reverse, surfaceBase);
-                    copied = AddSource(triangle, tag, out _);
+                    var patch = Transformed(src._sources[p.tag - k_SourceBase].patch, toLocal, normalToLocal, reverse, surfaceBase, stripBase);
+                    copied = AddSourcePolygons(null, patch, tag);
                     copiedSources.Add(p.tag, copied);
                 }
-                // Legitimate filter: a source triangle that collapses in this result's space has no fragments worth keeping.
+                // Legitimate filter: a source patch that collapses in this result's space has no fragments worth keeping.
                 if (copied < 0) continue;
                 tag = copied;
             }
@@ -702,7 +729,7 @@ public class GreyBooleanResult : GreyPrimitive
         float density = ComputeEffectiveDensity(); // vertices per world meter; 0 = outline vertices only
 
         var polys = new List<CsgPolygon>();
-        // Fragments of curved inputs are emitted as they are, from their source triangles, not regrouped into faces.
+        // Fragments of curved inputs go by their source patches (see the curved pass below), not by box face.
         var curvedPolys = new List<CsgPolygon>();
         foreach (var p in solid.polygons)
         {
@@ -748,11 +775,33 @@ public class GreyBooleanResult : GreyPrimitive
         if (curvedPolys.Count > 0)
         {
             using var sharedScope = DictionaryPool<(Vector3, int), int>.Get(out var sharedVertices);
+            // The cut part of a curved input comes as strips of quads, each rebuilt as one surface; the
+            // untouched part comes as triangles, emitted as they are.
+            var strips = new Dictionary<int, List<CsgPolygon>>();
+            var stripOrder = new List<int>();
             foreach (var polygon in curvedPolys)
             {
                 var source = _sources[polygon.tag - k_SourceBase];
-                int slot = split ? slotForLevel[RoleLevel(source.role, levels)] : 0;
-                EmitCurvedFragment(polygon, source, uvScale, sharedVertices, verts, normals, uvs, slotTris[slot]);
+                if (!source.patch.quad)
+                {
+                    int slot = split ? slotForLevel[RoleLevel(source.role, levels)] : 0;
+                    EmitCurvedTriangle(polygon, source, uvScale, sharedVertices, verts, normals, uvs, slotTris[slot]);
+                    continue;
+                }
+                if (!strips.TryGetValue(source.patch.strip, out var fragments))
+                {
+                    fragments = new List<CsgPolygon>(8);
+                    strips.Add(source.patch.strip, fragments);
+                    stripOrder.Add(source.patch.strip);
+                }
+                fragments.Add(polygon);
+            }
+            foreach (int strip in stripOrder)
+            {
+                var fragments = strips[strip];
+                int role = _sources[fragments[0].tag - k_SourceBase].role;
+                int slot = split ? slotForLevel[RoleLevel(role, levels)] : 0;
+                EmitCurvedStrip(fragments, role, localToWorld, density, uvScale, sharedVertices, verts, normals, uvs, slotTris[slot]);
             }
         }
 
@@ -783,7 +832,7 @@ public class GreyBooleanResult : GreyPrimitive
         return 0;
     }
 
-    // The cut level of a curved input's source triangle, from its role (see GroupLevel).
+    // The cut level of a curved input's source patch, from its role (see GroupLevel).
     static int RoleLevel(int role, int immediateLevel)
     {
         if (role == k_OperatorBodyTag) return immediateLevel;
@@ -791,24 +840,20 @@ public class GreyBooleanResult : GreyPrimitive
     }
 
     /// <summary>
-    /// Emits one fragment of a curved input as a triangle fan. Each vertex takes its normal, and on a
-    /// Subject surface its UV, from the source triangle by position, so the fragment shades and textures
-    /// like the uncut input. A cut surface is box-projected like every other cut. Vertices are shared
-    /// within one surface of the input.
+    /// Emits one untouched triangle of a curved input (or a fragment of one) as a triangle fan. Each
+    /// vertex takes its normal, and on a Subject surface its UV, from the source triangle by position.
+    /// A cut surface is box-projected like every other cut. Vertices are shared within one surface of the input.
     /// </summary>
-    static void EmitCurvedFragment(CsgPolygon polygon, in Source source, float uvScale, Dictionary<(Vector3, int), int> sharedVertices,
+    static void EmitCurvedTriangle(CsgPolygon polygon, in Source source, float uvScale, Dictionary<(Vector3, int), int> sharedVertices,
         List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<int> tris)
     {
-        CsgSourceTriangle t = source.triangle;
+        CsgSourcePatch t = source.patch;
         Vector3 planeNormal = polygon.plane.normal;
-        Vector3 edgeB = t.b - t.a, edgeC = t.c - t.a;
+        Vector3 edgeB = t.p1 - t.p0, edgeC = t.p2 - t.p0;
         // A cutter's faces end up inside-out on the result.
-        bool flipped = Vector3.Dot(Vector3.Cross(edgeB, edgeC), planeNormal) < 0f;
+        bool insideOut = Vector3.Dot(Vector3.Cross(edgeB, edgeC), planeNormal) < 0f;
         bool textured = source.role == k_SubjectBodyTag;
-        float ax = Mathf.Abs(planeNormal.x), ay = Mathf.Abs(planeNormal.y), az = Mathf.Abs(planeNormal.z);
-        // Box-projected fragments share a vertex only when they project along the same axis.
-        int projection = textured ? 3 : ax >= ay && ax >= az ? 0 : ay >= az ? 1 : 2;
-        int shareKey = ((t.surface * 4 + projection) << 1) | (flipped ? 1 : 0);
+        int shareKey = ShareKey(t.surface, textured, planeNormal, insideOut);
 
         double bb = Dot(edgeB, edgeB), bc = Dot(edgeB, edgeC), cc = Dot(edgeC, edgeC);
         double denominator = bb * cc - bc * bc;
@@ -821,16 +866,16 @@ public class GreyBooleanResult : GreyPrimitive
             if (!sharedVertices.TryGetValue((position, shareKey), out int index))
             {
                 // Barycentric weights of the position in the source triangle.
-                Vector3 offset = position - t.a;
+                Vector3 offset = position - t.p0;
                 double ob = Dot(offset, edgeB), oc = Dot(offset, edgeC);
                 float weightB = (float)((cc * ob - bc * oc) / denominator);
                 float weightC = (float)((bb * oc - bc * ob) / denominator);
                 float weightA = 1f - weightB - weightC;
-                Vector3 normal = (weightA * t.normalA + weightB * t.normalB + weightC * t.normalC).normalized;
+                Vector3 normal = (weightA * t.n0 + weightB * t.n1 + weightC * t.n2).normalized;
                 index = verts.Count;
                 verts.Add(position);
-                normals.Add(flipped ? -normal : normal);
-                uvs.Add(textured ? weightA * t.uvA + weightB * t.uvB + weightC * t.uvC : BoxProjectUv(position, planeNormal, uvScale));
+                normals.Add(insideOut ? -normal : normal);
+                uvs.Add(textured ? weightA * t.uv0 + weightB * t.uv1 + weightC * t.uv2 : BoxProjectUv(position, planeNormal, uvScale));
                 sharedVertices.Add((position, shareKey), index);
             }
             indices[i] = index;
@@ -841,6 +886,162 @@ public class GreyBooleanResult : GreyPrimitive
             tris.Add(indices[k]);
             tris.Add(indices[k + 1]);
         }
+    }
+
+    // Vertices are shared within one surface of an input, between fragments that face the same way and,
+    // when box-projected, project along the same axis.
+    static int ShareKey(int surface, bool textured, Vector3 facing, bool insideOut)
+    {
+        float ax = Mathf.Abs(facing.x), ay = Mathf.Abs(facing.y), az = Mathf.Abs(facing.z);
+        int projection = textured ? 3 : ax >= ay && ax >= az ? 0 : ay >= az ? 1 : 2;
+        return ((surface * 4 + projection) << 1) | (insideOut ? 1 : 0);
+    }
+
+    /// <summary>
+    /// Rebuilds the surface of one strip of quads of a curved input from its CSG fragments, the way a box
+    /// face is rebuilt: see <see cref="TryMeshStrip"/>. A strip that cannot be rebuilt keeps its exact fragments.
+    /// </summary>
+    void EmitCurvedStrip(List<CsgPolygon> fragments, int role, Matrix4x4 localToWorld, float density, float uvScale,
+        Dictionary<(Vector3, int), int> sharedVertices, List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<int> tris)
+    {
+        int count = 0;
+        foreach (var fragment in fragments)
+            count = Mathf.Max(count, _sources[fragment.tag - k_SourceBase].patch.stripIndex + 1);
+        // Frames of the strip's quads that still have fragments, by their place in the strip.
+        var frames = new FaceFrame[count];
+        var patches = new CsgSourcePatch[count];
+        var present = new bool[count];
+        bool framed = true;
+        foreach (var fragment in fragments)
+        {
+            var patch = _sources[fragment.tag - k_SourceBase].patch;
+            if (present[patch.stripIndex]) continue;
+            present[patch.stripIndex] = true;
+            patches[patch.stripIndex] = patch;
+            framed &= FaceFrame.TryCreate(patch.p0, patch.p1, patch.p2, patch.p3, out frames[patch.stripIndex]);
+        }
+
+        string error = "A quad of a road surface is collapsed or folded.";
+        if (framed && TryMeshStrip(fragments, frames, patches, present, role == k_SubjectBodyTag, localToWorld, density, uvScale,
+                sharedVertices, verts, normals, uvs, tris, out error)) return;
+
+        // Keep the exact solid intact if the strip cannot be remeshed.
+        Debug.LogWarning($"[GreyBoolean] '{name}': {error} Using the exact source polygons for this road surface.", this);
+        foreach (var polygon in fragments)
+        {
+            int first = verts.Count;
+            foreach (var vertex in polygon.verts) AddVert(vertex, polygon.plane.normal, uvScale, verts, normals, uvs);
+            for (int k = 1; k + 1 < polygon.verts.Count; k++)
+            { tris.Add(first); tris.Add(first + k); tris.Add(first + k + 1); }
+        }
+    }
+
+    /// <summary>
+    /// Meshes one strip of quads as one surface. Every fragment is mapped into the strip's 2D frame (X along
+    /// the strip, one nominal quad length per quad; Y across it) through its own quad's parameter space, the
+    /// fragments are unioned into one outline, and the outline is clipped by a grid fitted to it: a line at
+    /// every joint of the strip (the surface bends there), the cells an uncut quad is rendered with between
+    /// them, and lines through the cut corners. A Subject surface keeps the input's own cells; a cut
+    /// surface is divided at the cell size the density gives, like every other face of the result. Each grid
+    /// point goes back onto the CSG surface of its quad and takes its normal, and on a Subject surface its
+    /// UV, from that quad's corners.
+    /// </summary>
+    bool TryMeshStrip(List<CsgPolygon> fragments, FaceFrame[] frames, CsgSourcePatch[] patches, bool[] present,
+        bool textured, Matrix4x4 localToWorld, float density, float uvScale, Dictionary<(Vector3, int), int> sharedVertices,
+        List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<int> tris, out string error)
+    {
+        int reference = Array.IndexOf(present, true);
+        float lengthAlong = frames[reference].lengthA, lengthAcross = frames[reference].lengthB;
+        double unit = SnapUnit(fragments);
+
+        var outlines = new List<Vector2[]>(fragments.Count);
+        using var sourceLease = DictionaryPool<IntPoint, Vector3>.Get(out var sourceVertices);
+        Vector3 facing = Vector3.zero;
+        foreach (var fragment in fragments)
+        {
+            int index = _sources[fragment.tag - k_SourceBase].patch.stripIndex;
+            var frame = frames[index];
+            if (index == reference && facing == Vector3.zero) facing = fragment.plane.normal;
+            bool firstHalf = frame.InFirstHalf(Centroid(fragment.verts));
+            var points = new Vector2[fragment.verts.Count];
+            for (int k = 0; k < points.Length; k++)
+            {
+                Vector3 vertex = fragment.verts[k];
+                Vector2 ab = frame.Project(vertex, firstHalf);
+                points[k] = new Vector2((index + ab.x / frame.lengthA) * lengthAlong, ab.y / frame.lengthB * lengthAcross);
+                sourceVertices.TryAdd(Snap(points[k], unit), vertex);
+            }
+            outlines.Add(points);
+        }
+
+        int cellsAlong = textured ? Mathf.Max(1, patches[reference].cellsA)
+            : Segments(frames[reference].WorldLengthA(localToWorld), density);
+        int cellsAcross = textured ? Mathf.Max(1, patches[reference].cellsB)
+            : Segments(frames[reference].WorldLengthB(localToWorld), density);
+        double targetAlong = density > 0f ? lengthAlong / unit / cellsAlong : 0d;
+        double targetAcross = density > 0f ? lengthAcross / unit / cellsAcross : 0d;
+        var joints = new List<long>(frames.Length);
+        for (int k = 1; k < frames.Length; k++) joints.Add((long)Math.Round(k * (double)lengthAlong / unit));
+        if (!GreyFaceOutline.TryBuild(outlines, unit, out var outline, out error)
+            || !outline.TryTriangulate(targetAlong, targetAcross, out var points2D, out var indices, out error, joints))
+            return false;
+
+        // The triangulation faces the frame's normal; fragments that face the other way turn it over. A
+        // cutter's faces are inside-out on the result, so their normals turn over too.
+        bool flip = Vector3.Dot(frames[reference].Normal, facing) < 0f;
+        var referencePatch = patches[reference];
+        bool insideOut = Vector3.Dot(referencePatch.n0 + referencePatch.n1 + referencePatch.n2 + referencePatch.n3, facing) < 0f;
+
+        var vertexIndex = new int[points2D.Count];
+        for (int i = 0; i < points2D.Count; i++)
+        {
+            Vector2 point = outline.ToVector(points2D[i]);
+            float along = point.x / lengthAlong;
+            int index = Mathf.Clamp(Mathf.FloorToInt(along), 0, frames.Length - 1);
+            // A point on a joint belongs to both neighbours; take the one that still has surface.
+            if (!present[index])
+            {
+                if (index > 0 && present[index - 1]) index--;
+                else if (index + 1 < frames.Length && present[index + 1]) index++;
+                else { error = "A grid point of a road surface lies outside its quads."; return false; }
+            }
+            float a = Mathf.Clamp01(along - index), b = Mathf.Clamp01(point.y / lengthAcross);
+            var frame = frames[index];
+            var patch = patches[index];
+            if (!sourceVertices.TryGetValue(points2D[i], out Vector3 position))
+                position = frame.OnCsgSurface(new Vector2(a * frame.lengthA, b * frame.lengthB));
+
+            Vector3 faceNormal = flip ? -frame.Normal : frame.Normal;
+            int shareKey = ShareKey(patch.surface, textured, faceNormal, insideOut);
+            if (!sharedVertices.TryGetValue((position, shareKey), out int vertex))
+            {
+                float w0 = (1f - a) * (1f - b), w1 = a * (1f - b), w2 = a * b, w3 = (1f - a) * b;
+                Vector3 normal = (w0 * patch.n0 + w1 * patch.n1 + w2 * patch.n2 + w3 * patch.n3).normalized;
+                vertex = verts.Count;
+                verts.Add(position);
+                normals.Add(insideOut ? -normal : normal);
+                uvs.Add(textured ? w0 * patch.uv0 + w1 * patch.uv1 + w2 * patch.uv2 + w3 * patch.uv3
+                    : BoxProjectUv(position, faceNormal, uvScale));
+                sharedVertices.Add((position, shareKey), vertex);
+            }
+            vertexIndex[i] = vertex;
+        }
+        for (int i = 0; i < indices.Count; i += 3)
+        {
+            tris.Add(vertexIndex[indices[i]]);
+            tris.Add(vertexIndex[indices[i + (flip ? 2 : 1)]]);
+            tris.Add(vertexIndex[indices[i + (flip ? 1 : 2)]]);
+        }
+        return true;
+    }
+
+    static double SnapUnit(List<CsgPolygon> polygons)
+    {
+        float magnitude = 0f;
+        foreach (var polygon in polygons)
+            foreach (var vertex in polygon.verts)
+                magnitude = Mathf.Max(magnitude, Mathf.Abs(vertex.x), Mathf.Abs(vertex.y), Mathf.Abs(vertex.z));
+        return Math.Max(2e-5d, magnitude * 2e-6d);
     }
 
     void EmitSurface(List<int> group, List<CsgPolygon> polys, Matrix4x4 localToWorld, float density, float uvScale,
@@ -1175,10 +1376,13 @@ public class GreyBooleanResult : GreyPrimitive
         }
 
         /// <summary>False for a collapsed face (a zero-length edge, or a corner folded past the diagonal or over the face).</summary>
-        public static bool TryCreate(Vector3[] corners, int face, out FaceFrame frame)
+        public static bool TryCreate(Vector3[] corners, int face, out FaceFrame frame) =>
+            TryCreate(corners[s_faceCorners[face, 0]], corners[s_faceCorners[face, 1]],
+                corners[s_faceCorners[face, 2]], corners[s_faceCorners[face, 3]], out frame);
+
+        /// <summary>A frame over any bilinear quad; false for a collapsed one, as for a box face.</summary>
+        public static bool TryCreate(Vector3 q0, Vector3 q1, Vector3 q2, Vector3 q3, out FaceFrame frame)
         {
-            Vector3 q0 = corners[s_faceCorners[face, 0]], q1 = corners[s_faceCorners[face, 1]];
-            Vector3 q2 = corners[s_faceCorners[face, 2]], q3 = corners[s_faceCorners[face, 3]];
             float lengthA = ((q1 - q0).magnitude + (q2 - q3).magnitude) * 0.5f;
             float lengthB = ((q3 - q0).magnitude + (q2 - q1).magnitude) * 0.5f;
             Vector3 raw = Vector3.Cross(q1 - q0, q3 - q0);

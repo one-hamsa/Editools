@@ -60,6 +60,9 @@ static partial class GPEdit
             active = s_gapRoad;
             HandleRoadGapDrag(e, sv);
         }
+        // Quick Transform's controls come first: while it takes the cursor, nothing here hovers or starts.
+        // An Edit Mode drag already under way (above) runs on. Every target is drawn below, without hover.
+        else if (QuickTransform.OwnsInput) CancelPrimitiveClick();
         // While Link waits for a road click, no control takes the cursor; every target is drawn below.
         else if (LinkPickActive) HandleRoadLinkPick(e, sv);
         else
@@ -125,6 +128,8 @@ static partial class GPEdit
             box.GetWorldCorners(s_gbWc);
             int face = HitGreyboxFaceHandle(box, mouse);
             if (face >= 0) return Vector2.Distance(mouse, HandleUtility.WorldToGUIPoint(GreyboxFaceCenter(face)));
+            int boxCorner = HitGreyboxCorner(mouse);
+            if (boxCorner >= 0) return Vector2.Distance(mouse, HandleUtility.WorldToGUIPoint(s_gbWc[boxCorner]));
             int edge = HitGreyboxOutlineEdge(box, mouse);
             if (edge >= 0)
             {

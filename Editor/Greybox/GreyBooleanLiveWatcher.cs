@@ -79,7 +79,7 @@ static class GreyBooleanLiveWatcher
                 GreyPrimitive.BeginDeferredPersist();
                 s_ownsDeferredPersist = true;
             }
-            GreyBooleanOrchestrator.RebuildChanged(changed);
+            GreyBooleanOrchestrator.RebuildChangedCoalesced(changed);
             sv.Repaint();
         }
         finally

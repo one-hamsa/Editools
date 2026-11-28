@@ -82,7 +82,8 @@ public class Greyroad : GreyPrimitive
     [SerializeField]
     [Tooltip("Multiplier for subdivisions along the left/right side edges of the cross-section. " +
              "At the default height of 2 this typically produces no cuts; raise the multiplier or " +
-             "the road's height (or the manager's density) to add subdivisions on the sides.")]
+             "the road's height (or the manager's density) to add subdivisions on the sides. " +
+             "A ledge's sides are subdivided as densely as a top face of the same size.")]
     float _sideSubdivMultiplier = 1f;
 
     [SerializeField]
@@ -1156,7 +1157,7 @@ public class Greyroad : GreyPrimitive
     /// The stretches the mesh is made of. Each stretch between gaps is built from the same rings as
     /// the whole road would be, so nothing outside a gap moves.
     /// </summary>
-    void CollectPieces(RingFrame[] whole, float density, List<Piece> pieces)
+    void CollectPieces(RingFrame[] whole, float density, List<Piece> pieces, bool draft = false, float ringSpacing = 0f)
     {
         if (!HasGaps)
         {
@@ -1170,7 +1171,7 @@ public class Greyroad : GreyPrimitive
             float pieceEnd = i < _gaps.Count ? _gaps[i].x : max;
             if (pieceEnd - pieceStart >= MinGapSpan)
             {
-                RingFrame[] frames = BuildFrames(density, pieceStart, pieceEnd);
+                RingFrame[] frames = BuildFrames(density, pieceStart, pieceEnd, draft, ringSpacing);
                 if (frames.Length >= 2)
                 {
                     ApplyCornerOffsets(frames, fromArc, length);
@@ -1184,64 +1185,96 @@ public class Greyroad : GreyPrimitive
 #if UNITY_EDITOR
     // ─── Boolean solid (editor bake) ────────────────────────────
 
+    // Longest strip of quads handed to the Boolean as one piece to rebuild; a longer stretch is split at a ring.
+    const int k_MaxStripSteps = 32;
+
     /// <summary>
-    /// Adds the road's closed solid as triangles in local space, for a Boolean bake: every face of
-    /// every stretch between gaps, whatever <see cref="ActiveFaces"/> says (a hidden face is marked,
-    /// not left out). With <paramref name="regions"/> (bounds in the space <paramref name="toRegion"/>
-    /// maps local points into; null = no limit) only the ring steps near one of them go to
-    /// <paramref name="inside"/>, closed off by internal caps; the others go to
-    /// <paramref name="outside"/> when given, else are left out. With <paramref name="subdivided"/>
-    /// each face has the render mesh's subdivision, so an uncut stretch matches the road's own mesh;
-    /// otherwise it is one quad per face and ring step.
+    /// Adds the road's closed solid in local space, for a Boolean bake: every face of every stretch
+    /// between gaps, whatever <see cref="ActiveFaces"/> says (a hidden face is marked, not left out).
+    /// The ring steps near one of the <paramref name="regions"/> (bounds in the space
+    /// <paramref name="toRegion"/> maps local points into; null = the whole road) go to
+    /// <paramref name="inside"/> as strips of quads, one quad per face and ring step, closed off by
+    /// internal caps: the Boolean cuts those and rebuilds each strip's surface. The other steps go to
+    /// <paramref name="outside"/> as the render mesh's own triangles when given, else are left out.
+    /// A <paramref name="draft"/> keeps only the rings the bends need and no subdivision across the
+    /// faces, for a bake repeated on every event of an edit drag. With a <paramref name="ringSpacing"/>
+    /// (world units; 0 = the road's own rings) the rings are spaced evenly at about that distance
+    /// instead, with more where the road bends: for a road used as a cutter, whose own rings nobody
+    /// sees, so the cut it leaves is divided evenly.
     /// </summary>
-    internal void AddSolidTriangles(Matrix4x4 toRegion, List<Bounds> regions, bool subdivided,
-        List<CsgSourceTriangle> inside, List<CsgSourceTriangle> outside)
+    internal void AddSolidPatches(Matrix4x4 toRegion, List<Bounds> regions, bool draft, float ringSpacing,
+        List<CsgSourcePatch> inside, List<CsgSourcePatch> outside)
     {
         float density = ComputeEffectiveDensity();
-        RingFrame[] whole = BuildMeshFrames(density);
+        RingFrame[] whole = BuildMeshFrames(density, draft, ringSpacing);
         // Legitimate filter: a road without a path (a ledge whose source has none) has no solid.
         if (whole.Length < 2) return;
-        int wN = subdivided ? ComputeWidthSubdivisions(density) + 1 : 2;
-        int sN = subdivided ? ComputeSideSubdivisions(density) + 1 : 2;
+        // Vertices across the top / bottom faces and across the side faces, as in the render mesh.
+        int wN = draft ? 2 : Mathf.Max(2, ComputeWidthSubdivisions(density) + 1);
+        int sN = draft ? 2 : Mathf.Max(2, ComputeSideSubdivisions(density) + 1);
 
         var pieces = new List<Piece>(HasGaps ? _gaps.Count + 1 : 1);
-        CollectPieces(whole, density, pieces);
+        CollectPieces(whole, density, pieces, draft, ringSpacing);
         var verts = new List<Vector3>(whole.Length * 8);
         var normals = new List<Vector3>(whole.Length * 8);
         var uvs = new List<Vector2>(whole.Length * 8);
         var tris = new List<int>(whole.Length * 24);
+        int strips = 0;
         foreach (var piece in pieces)
         {
             RingFrame[] frames = piece.frames;
             int steps = frames.Length - 1;
             bool[] near = regions != null ? StepsNearRegions(frames, toRegion, regions) : null;
+            bool anyInside = near == null, anyOutside = false;
+            if (near != null)
+                foreach (bool stepNear in near)
+                {
+                    anyInside |= stepNear;
+                    anyOutside |= !stepNear;
+                }
 
             for (int face = FaceTop; face <= FaceRightSide; face++)
             {
-                int slices = Mathf.Max(2, face == FaceTop || face == FaceBottom ? wN : sN);
-                verts.Clear(); uvs.Clear(); tris.Clear();
-                EmitFaceStrip(frames, frames.Length, slices, face, verts, normals, uvs, tris);
-                // Normals come from the whole strip, so a stretch cut out of it shades like its neighbours.
-                SmoothNormals(verts, tris, normals);
+                int slices = face == FaceTop || face == FaceBottom ? wN : sN;
                 var kind = _activeFaces[face] ? CsgSourceKind.Visible : CsgSourceKind.Hidden;
-                int perStep = (slices - 1) * 6;
-                for (int step = 0; step < steps; step++)
+                if (anyInside)
                 {
-                    var target = near == null || near[step] ? inside : outside;
-                    if (target != null) AddSolidTriangles(verts, normals, uvs, tris, step * perStep, perStep, face, kind, target);
+                    // One quad per ring step. Normals come from the whole strip, so a cut stretch shades like its neighbours.
+                    verts.Clear(); uvs.Clear(); tris.Clear();
+                    EmitFaceStrip(frames, frames.Length, 2, face, verts, normals, uvs, tris);
+                    SmoothNormals(verts, tris, normals);
+                    int stripIndex = 0;
+                    for (int step = 0; step < steps; step++)
+                    {
+                        if (near != null && !near[step]) { stripIndex = 0; continue; }
+                        if (stripIndex == 0 || stripIndex == k_MaxStripSteps) { strips++; stripIndex = 0; }
+                        // EmitFaceStrip's two triangles of the step are (v00, v10, v11) and (v00, v11, v01).
+                        int v00 = step * 2, v01 = v00 + 1, v10 = v00 + 2, v11 = v00 + 3;
+                        inside.Add(Quad(verts, normals, uvs, v00, v10, v11, v01, strips, stripIndex++, 1, slices - 1, face, kind));
+                    }
+                }
+                if (anyOutside && outside != null)
+                {
+                    verts.Clear(); uvs.Clear(); tris.Clear();
+                    EmitFaceStrip(frames, frames.Length, slices, face, verts, normals, uvs, tris);
+                    SmoothNormals(verts, tris, normals);
+                    int perStep = (slices - 1) * 6;
+                    for (int step = 0; step < steps; step++)
+                        if (!near[step]) AddTriangles(verts, normals, uvs, tris, step * perStep, perStep, face, kind, outside);
                 }
             }
 
             // The stretch's own two ends; a cap that faces a gap always shows.
             var startKind = piece.startsAtGap || _activeFaces[FaceStartCap] ? CsgSourceKind.Visible : CsgSourceKind.Hidden;
             var endKind = piece.endsAtGap || _activeFaces[FaceEndCap] ? CsgSourceKind.Visible : CsgSourceKind.Hidden;
-            AddSolidCap(frames[0], wN, sN, true, startKind, near == null || near[0] ? inside : outside, verts, normals, uvs, tris);
-            AddSolidCap(frames[steps], wN, sN, false, endKind, near == null || near[steps - 1] ? inside : outside, verts, normals, uvs, tris);
+            bool startInside = near == null || near[0], endInside = near == null || near[steps - 1];
+            AddSolidCap(frames[0], wN, sN, true, startKind, startInside, ref strips, inside, outside, verts, normals, uvs, tris);
+            AddSolidCap(frames[steps], wN, sN, false, endKind, endInside, ref strips, inside, outside, verts, normals, uvs, tris);
             if (near == null) continue;
-            // Where the part near the region begins or ends inside the stretch, an internal cap closes it.
+            // Where the part near the regions begins or ends inside the stretch, an internal cap closes it.
             for (int ring = 1; ring < steps; ring++)
                 if (near[ring - 1] != near[ring])
-                    AddSolidCap(frames[ring], wN, sN, near[ring], CsgSourceKind.InternalCap, inside, verts, normals, uvs, tris);
+                    AddSolidCap(frames[ring], wN, sN, near[ring], CsgSourceKind.InternalCap, true, ref strips, inside, outside, verts, normals, uvs, tris);
         }
     }
 
@@ -1299,27 +1332,60 @@ public class Greyroad : GreyPrimitive
         return true;
     }
 
-    void AddSolidCap(in RingFrame frame, int wN, int sN, bool isStart, CsgSourceKind kind, List<CsgSourceTriangle> target,
+    /// <summary>A cap as one quad (its own strip) for the part the Boolean cuts, else as the render mesh's triangles.</summary>
+    void AddSolidCap(in RingFrame frame, int wN, int sN, bool isStart, CsgSourceKind kind, bool toInside, ref int strips,
+        List<CsgSourcePatch> inside, List<CsgSourcePatch> outside,
         List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<int> tris)
     {
-        if (target == null) return;
+        if (!toInside && outside == null) return;
+        int face = isStart ? FaceStartCap : FaceEndCap;
         verts.Clear(); uvs.Clear(); tris.Clear();
-        EmitCapQuad(frame, wN, sN, isStart, verts, normals, uvs, tris);
+        if (!toInside)
+        {
+            EmitCapQuad(frame, wN, sN, isStart, verts, normals, uvs, tris);
+            SmoothNormals(verts, tris, normals);
+            AddTriangles(verts, normals, uvs, tris, 0, tris.Count, face, kind, outside);
+            return;
+        }
+        // Corners: 0 = top left, 1 = top right, 2 = bottom left, 3 = bottom right. EmitCapQuad winds the end
+        // cap (0, 2, 3), (0, 3, 1) and the start cap the other way round, (0, 3, 2), (0, 1, 3).
+        EmitCapQuad(frame, 2, 2, isStart, verts, normals, uvs, tris);
         SmoothNormals(verts, tris, normals);
-        AddSolidTriangles(verts, normals, uvs, tris, 0, tris.Count, isStart ? FaceStartCap : FaceEndCap, kind, target);
+        strips++;
+        inside.Add(isStart
+            ? Quad(verts, normals, uvs, 0, 1, 3, 2, strips, 0, wN - 1, sN - 1, face, kind)
+            : Quad(verts, normals, uvs, 0, 2, 3, 1, strips, 0, sN - 1, wN - 1, face, kind));
     }
 
-    static void AddSolidTriangles(List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<int> tris,
-        int first, int count, int face, CsgSourceKind kind, List<CsgSourceTriangle> target)
+    static CsgSourcePatch Quad(List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, int i0, int i1, int i2, int i3,
+        int strip, int stripIndex, int cellsA, int cellsB, int face, CsgSourceKind kind)
+    {
+        return new CsgSourcePatch
+        {
+            p0 = verts[i0], p1 = verts[i1], p2 = verts[i2], p3 = verts[i3],
+            n0 = normals[i0], n1 = normals[i1], n2 = normals[i2], n3 = normals[i3],
+            uv0 = uvs[i0], uv1 = uvs[i1], uv2 = uvs[i2], uv3 = uvs[i3],
+            quad = true,
+            strip = strip,
+            stripIndex = stripIndex,
+            cellsA = cellsA,
+            cellsB = cellsB,
+            surface = face,
+            kind = kind,
+        };
+    }
+
+    static void AddTriangles(List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<int> tris,
+        int first, int count, int face, CsgSourceKind kind, List<CsgSourcePatch> target)
     {
         for (int i = first; i < first + count; i += 3)
         {
             int a = tris[i], b = tris[i + 1], c = tris[i + 2];
-            target.Add(new CsgSourceTriangle
+            target.Add(new CsgSourcePatch
             {
-                a = verts[a], b = verts[b], c = verts[c],
-                normalA = normals[a], normalB = normals[b], normalC = normals[c],
-                uvA = uvs[a], uvB = uvs[b], uvC = uvs[c],
+                p0 = verts[a], p1 = verts[b], p2 = verts[c], p3 = verts[c],
+                n0 = normals[a], n1 = normals[b], n2 = normals[c], n3 = normals[c],
+                uv0 = uvs[a], uv1 = uvs[b], uv2 = uvs[c], uv3 = uvs[c],
                 surface = face,
                 kind = kind,
             });
@@ -1368,9 +1434,10 @@ public class Greyroad : GreyPrimitive
     }
 
     /// <summary>Ring frames the mesh is built from (a ledge's derived path, else the road's own spline), with the corner offsets.</summary>
-    RingFrame[] BuildMeshFrames(float density)
+    RingFrame[] BuildMeshFrames(float density, bool draft = false, float ringSpacing = 0f)
     {
-        RingFrame[] frames = IsLedge ? BuildLedgeFrames() : BuildFrames(density, 0f, SegmentCount);
+        RingFrame[] frames = IsLedge ? BuildLedgeFrames(draft, ringSpacing)
+            : BuildFrames(density, 0f, SegmentCount, draft, ringSpacing);
         int last = frames.Length - 1;
         // Legitimate filter: a degenerate path has no rings to offset.
         if (last < 1) return frames;
@@ -1401,9 +1468,16 @@ public class Greyroad : GreyPrimitive
     static Vector3 SectionOffset(in RingFrame f, Vector3 offset) => f.right * offset.x + f.up * offset.y + f.tangent * offset.z;
 
     /// <summary>Ring frames of this road's own spline between two path parameters, in local space.</summary>
-    RingFrame[] BuildFrames(float density, float from, float to)
+    /// <summary>
+    /// Ring frames of this road's own spline between two path parameters, in local space. A draft keeps
+    /// only the rings the bends need; a <paramref name="ringSpacing"/> (world units) spaces them evenly.
+    /// </summary>
+    RingFrame[] BuildFrames(float density, float from, float to, bool draft = false, float ringSpacing = 0f)
     {
-        var samples = SampleSpline(density, from, to);
+        Vector3 scale = transform.lossyScale;
+        float worldPerLocal = Mathf.Max(Mathf.Abs(scale.x), Mathf.Abs(scale.y), Mathf.Abs(scale.z));
+        float localSpacing = ringSpacing > 0f && worldPerLocal > 1e-6f ? ringSpacing / worldPerLocal : 0f;
+        var samples = SampleSpline(density, from, to, draft, localSpacing);
         var frames = new RingFrame[samples.Count];
         Vector3 refUp = transform.InverseTransformDirection(Vector3.up).normalized;
         ComputeRingFrames(samples, frames, refUp);
@@ -1416,10 +1490,10 @@ public class Greyroad : GreyPrimitive
     /// cross-section stands vertical whatever the source's banking, leaned by the tilt around
     /// the ledge's inner top edge, which sits on the source edge (moved by inset and rise).
     /// </summary>
-    RingFrame[] BuildLedgeFrames()
+    RingFrame[] BuildLedgeFrames(bool draft = false, float ringSpacing = 0f)
     {
         var source = _ledgeSource;
-        var frames = source.BuildFrames(source.ComputeEffectiveDensity(), _ledgeStart, _ledgeEnd);
+        var frames = source.BuildFrames(source.ComputeEffectiveDensity(), _ledgeStart, _ledgeEnd, draft, ringSpacing);
         Transform from = source.transform, to = transform;
         Vector3 refUp = from.InverseTransformDirection(Vector3.up).normalized;
         for (int i = 0; i < frames.Length; i++)
@@ -1708,7 +1782,7 @@ public class Greyroad : GreyPrimitive
     /// length). The interior rings are the ones the whole road gets, so a partial range lines up
     /// with the full road; exact samples are added at <paramref name="from"/> and <paramref name="to"/>.
     /// </summary>
-    List<SplineSample> SampleSpline(float density, float from, float to)
+    List<SplineSample> SampleSpline(float density, float from, float to, bool draft = false, float ringSpacing = 0f)
     {
         var samples = new List<SplineSample>(64);
         int vertCount = _vertices.Count;
@@ -1807,8 +1881,11 @@ public class Greyroad : GreyPrimitive
             Vector3 a = ctrl1[seg] - ctrl0[seg], b = ctrl2[seg] - ctrl1[seg], c = ctrl3[seg] - ctrl2[seg];
             float turning = Vector3.Angle(a, b) + Vector3.Angle(b, c);
             turning += Mathf.Abs(bankVals[seg + 1] - bankVals[seg]);
-            int steps = Mathf.Clamp(Mathf.CeilToInt(Mathf.Max(segLen * densityFactor * lengthMultiplier,
-                turning / 5f)), 2, 4096);
+            // A draft keeps only the rings the bends need. A ring spacing (local units) spaces the rings
+            // evenly, with one per 10 degrees of turning at least.
+            int steps = draft ? Mathf.Clamp(Mathf.CeilToInt(turning / 10f), 2, 4096)
+                : ringSpacing > 0f ? Mathf.Clamp(Mathf.CeilToInt(Mathf.Max(segLen / ringSpacing, turning / 10f)), 1, 4096)
+                : Mathf.Clamp(Mathf.CeilToInt(Mathf.Max(segLen * densityFactor * lengthMultiplier, turning / 5f)), 2, 4096);
             float uFrom = seg == firstSeg ? Mathf.Clamp01(from - seg) : 0f;
             float uTo = seg == lastSeg ? Mathf.Clamp01(to - seg) : 1f;
             // Range ends first and last; between them only the whole road's own ring positions.
@@ -1848,11 +1925,15 @@ public class Greyroad : GreyPrimitive
         return Mathf.Max(0, Mathf.RoundToInt(_baseWidth * densityFactor * mul * 1.2f) - 1);
     }
 
-    /// <summary>Cross-section cut count along the left/right side edges.</summary>
+    /// <summary>
+    /// Cross-section cut count along the left/right side edges. A normal road's sides are thin and
+    /// mostly stay uncut; a ledge's sides are its main faces and are cut like a top face of the same size.
+    /// </summary>
     int ComputeSideSubdivisions(float density)
     {
         float densityFactor = density > 0f ? density : 0f;
         float mul = Mathf.Max(0f, _sideSubdivMultiplier) * GetManagerSideMultiplier();
+        if (IsLedge) return Mathf.Max(0, Mathf.RoundToInt(_baseHeight * densityFactor * mul * 1.2f) - 1);
         // Side cuts derive from height — at default height=2 and density=1 with mul=1 this
         // produces round(2)-1 = 1 cut, then we clamp at 0 to honor the spec "usually no subdivision".
         // Subtracting another 1 puts the default at zero cuts; raising height or multipliers re-enables.

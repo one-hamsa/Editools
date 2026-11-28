@@ -116,6 +116,8 @@ static partial class GPEdit
             Undo.undoRedoPerformed += CancelPrimitiveClick;
             Undo.undoRedoPerformed += RebuildStaleSelectedGreyboxes;
             GreyBooleanOrchestrator.FollowRoadRebuilds(true);
+            // Quick Transform's gizmos are drawn over Edit Mode's.
+            QuickTransform.DrawOverEarlierHooks();
         }
     }
 
@@ -140,6 +142,24 @@ static partial class GPEdit
             GreyBooleanOrchestrator.FollowRoadRebuilds(false);
             CancelPrimitiveClick();
         }
+    }
+
+    // ─── Drag modifiers ─────────────────────────────────────────
+
+    static EventModifiers s_dragModifiers;
+
+    /// <summary>
+    /// True when Ctrl, Shift or Alt differ from the last call, which also records them. A drag is
+    /// re-applied on a key event only then: a held key repeats its KeyDown many times a second, and
+    /// rebuilding for each repeat stalls the editor. Call it on every drag event too, so it stays current.
+    /// </summary>
+    static bool DragModifiersChanged(Event e)
+    {
+        const EventModifiers mask = EventModifiers.Shift | EventModifiers.Control | EventModifiers.Alt | EventModifiers.Command;
+        EventModifiers modifiers = e.modifiers & mask;
+        if (modifiers == s_dragModifiers) return false;
+        s_dragModifiers = modifiers;
+        return true;
     }
 
     // ─── Selection helpers ──────────────────────────────────────

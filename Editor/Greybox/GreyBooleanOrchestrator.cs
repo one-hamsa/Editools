@@ -554,7 +554,101 @@ static class GreyBooleanOrchestrator
         if (moved == null) return;
         using var scope = ListPool<GreyPrimitive>.Get(out var changed);
         CollectConsumers(moved, changed);
+        RebuildChangedCoalesced(changed);
+    }
+
+    // ─── Coalesced rebuilds during an edit ──────────────────────
+    // An edit drag raises far more events than a Boolean can be re-cut for: every mouse move, and every
+    // repeat of a held key. Rebuilding on each one lets the events pile up, so the drag falls further and
+    // further behind and the release waits for the whole backlog.
+
+    static readonly List<GreyPrimitive> s_pendingNodes = new List<GreyPrimitive>(8);
+    static bool s_pendingScheduled, s_endingHooked;
+    static double s_nextRebuildTime;
+
+    /// <summary>
+    /// Rebuilds the given nodes (and what is built from them) like <see cref="RebuildChanged"/>. During an
+    /// edit (persistence deferred) the request is only recorded: all requests are rebuilt together on an
+    /// editor update, never more often than the last rebuild took, so input is handled in between. Whatever
+    /// is still waiting when the edit ends is rebuilt once, in full, by the closing pass of the scope.
+    /// </summary>
+    internal static void RebuildChangedCoalesced(List<GreyPrimitive> changed)
+    {
+        if (!GreyPrimitive.IsPersistenceDeferred)
+        {
+            RebuildChanged(changed);
+            return;
+        }
+        foreach (var node in changed)
+            if (node != null && !s_pendingNodes.Contains(node)) s_pendingNodes.Add(node);
+        if (s_pendingNodes.Count == 0) return;
+        if (!s_endingHooked)
+        {
+            GreyPrimitive.DeferredPersistEnding += QueuePendingForClosingPass;
+            s_endingHooked = true;
+        }
+        if (s_pendingScheduled) return;
+        EditorApplication.update += RebuildPending;
+        s_pendingScheduled = true;
+    }
+
+    static void RebuildPending()
+    {
+        if (EditorApplication.timeSinceStartup < s_nextRebuildTime) return;
+        EditorApplication.update -= RebuildPending;
+        s_pendingScheduled = false;
+        if (s_pendingNodes.Count == 0) return;
+        using var scope = ListPool<GreyPrimitive>.Get(out var changed);
+        changed.AddRange(s_pendingNodes);
+        s_pendingNodes.Clear();
+        double started = EditorApplication.timeSinceStartup;
         RebuildChanged(changed);
+        double spent = EditorApplication.timeSinceStartup - started;
+        // The editor gets at least as long for input as the rebuild took.
+        s_nextRebuildTime = EditorApplication.timeSinceStartup + System.Math.Min(spent, 0.5d);
+        SceneView.RepaintAll();
+    }
+
+    // The scope that is closing rebuilds every primitive touched during it once, inputs first; the nodes
+    // still waiting, and everything built from them, join that pass instead of being rebuilt twice.
+    static void QueuePendingForClosingPass()
+    {
+        if (s_pendingNodes.Count == 0) return;
+        using var visitedScope = HashSetPool<int>.Get(out var visited);
+        using var pendingScope = ListPool<GreyPrimitive>.Get(out var pending);
+        pending.AddRange(s_pendingNodes);
+        s_pendingNodes.Clear();
+        for (int i = 0; i < pending.Count; i++)
+        {
+            var current = pending[i];
+            if (current == null || !visited.Add(current.GetInstanceID())) continue;
+            GreyPrimitive.QueueDeferredRebuild(current);
+            CollectConsumers(current, pending);
+        }
+    }
+
+    static bool s_ownsControlScope;
+
+    /// <summary>
+    /// Call before rebuilding a primitive from an Inspector or panel control. While that control is held (a
+    /// slider or a label being dragged), rebuilds are deferred as in a Scene View drag, so Booleans are cut
+    /// as drafts; the scope closes, and everything is rebuilt in full, on the first editor update after the
+    /// control is released. Nothing happens for a change that is not a drag.
+    /// </summary>
+    internal static void DeferWhileControlHeld()
+    {
+        if (s_ownsControlScope || GUIUtility.hotControl == 0 || GreyPrimitive.IsPersistenceDeferred) return;
+        GreyPrimitive.BeginDeferredPersist();
+        s_ownsControlScope = true;
+        EditorApplication.update += EndControlScopeWhenReleased;
+    }
+
+    static void EndControlScopeWhenReleased()
+    {
+        if (GUIUtility.hotControl != 0) return;
+        EditorApplication.update -= EndControlScopeWhenReleased;
+        s_ownsControlScope = false;
+        GreyPrimitive.EndDeferredPersist();
     }
 
     static bool s_followingRoads;

@@ -57,6 +57,7 @@ with screenshot capture, and a set of scene editing accelerators.
 - `Editor/SelectionUndo/SelectionUndo.cs` - Alt+Z/Y object selection undo/redo (scene objects and project assets)
 - `Editor/FbxExport/FbxExport.cs` - FBX Export function: options popup (triangles / quads, quad max angle) + toolbar dropdown
 - `Editor/FbxExport/FbxMeshExporter.cs` - hand-written binary FBX 7.4 writer: bakes selected renderers to world space, welds vertices, optional quad merge
+- `Editor/QuickPlay/QuickPlay.cs` - Quick Play toggle: entering Play mode skips the script domain reload while on
 - `Editor/Editools.Editor.asmdef` — editor assembly, references Editools runtime
 
 ### Integration (outside submodule)
@@ -195,6 +196,13 @@ special-casing. Per-element editing of Grey Primitives (Greybox faces/edges, Gre
 spline vertices and handles) lives in the separate Grey Primitive Edit Mode (§13); the two
 coexist in the Scene View. On a Greybox/Greypipe/Greyroad, QuickTransform behaves exactly as it
 does on any other object.
+
+**Priority over Edit Mode:** Quick Transform's controls come before Grey Primitive Edit Mode's.
+While a mode key is held or an operation runs (`QuickTransform.OwnsInput`), Edit Mode hovers
+nothing, starts no press, drag or click action, and drops a pending click action; an Edit Mode drag
+already under way runs on. Edit Mode still draws its handles, without hover, and Quick Transform's
+gizmos are drawn over them: its Scene View hook is kept after Edit Mode's
+(`QuickTransform.DrawOverEarlierHooks`, called from `GPEdit.Subscribe`).
 
 **Bounding Box:**
 - Single selection: OBB aligned to object's local axes (encompasses all child MeshRenderers
@@ -516,6 +524,15 @@ Adds the cousins of the selected scene objects to the selection: for each select
 - Inactive objects are matched; objects hidden from the Hierarchy are skipped and not counted. The search stays in the object's own scene (prefab stage included). Project assets in the selection are ignored.
 - Additive: the current selection stays, counterparts are appended; nothing is replaced. No state between presses: a second press, with the first level now entirely selected, climbs naturally. Logs the number of objects added.
 
+### 11h. QuickPlay (Editor)
+
+Toolbar toggle / settings menu row. While on, entering Play mode skips the script domain reload, so Play starts faster. Gate `EditoolsSettings.quickPlayEnabled` (default true); on/off state `quickPlayActive` (default off, per user).
+
+- Static state is not reset between Play sessions while it is on. Turn it off for one Play to get a full reload.
+- The project's Enter Play Mode settings (`ProjectSettings/EditorSettings.asset`, shared) are changed on `ExitingEditMode` (Domain Reload disabled, other flags kept) and put back on `EnteredPlayMode`, so the committed values are unchanged. The original values are held in `SessionState` until restored.
+- `EditorApplication.playModeStateChanged` is subscribed only while enabled, on and the overlay is displayed; hiding the overlay turns the behaviour off.
+- A tool outside Editools that writes `EditorSettings.enterPlayModeOptions` during the same transition can override it.
+
 ### 12. Greybox (Runtime + Editor)
 
 Deformable box primitive for level blockout. Created via `GameObject > 3D Object > Greybox`.
@@ -600,8 +617,8 @@ across selection changes for the editor session and resets on restart.
 `LMB` = move; `Ctrl` = alternative coordinates; `Shift` = dominant-axis lock;
 `MMB` = remove/reset; `RMB` = add/create; `Alt` = special action.
 
-**Sub-object selection (`GPEditSubSelection.cs`).** Box faces and edges, pipe / road
-vertices with their Bezier and banking handles, and ledge faces and edges are selectable. Ledge end
+**Sub-object selection (`GPEditSubSelection.cs`).** Box faces, edges and corners, pipe / road
+vertices with their Bezier and banking handles, and ledge faces, edges and corners are selectable. Ledge end
 handles and a road's anchored (linked) first or last vertex are not.
 
 - **Click:** LMB click selects one element (replacing the selection). Ctrl + LMB click adds or
@@ -624,7 +641,7 @@ handles and a road's anchored (linked) first or last vertex are not.
 
 | Action on a selected element | Effect on the selection |
 |---|---|
-| Box face / edge LMB drag | Local: each moves along its own axes by the lead's distances, and offsets add up on shared corners. Global: all move by the lead's world offset. Shift lock, Ctrl and Alt symmetry apply per element |
+| Box face / edge / corner LMB drag | Local: each moves along its own axes by the lead's distances, and offsets add up on shared corners. Global: all move by the lead's world offset. Shift lock, Ctrl and Alt symmetry apply per element |
 | Box face RMB drag (extrude) | Each face extrudes the lead's distance along its own forward axis. Linked extrusions of flush neighbours (same axis, shared edge) are welded side to side; faces at an angle stay separate |
 | Box face MMB | Every selected face gets the clicked face's new visibility |
 | Box edge RMB click (split) | Every selected edge's loop is cut at the same fraction; a loop already cut by this click is skipped |
@@ -634,7 +651,18 @@ handles and a road's anchored (linked) first or last vertex are not.
 | Bezier / banking MMB | All selected are reset |
 | Ledge face LMB drag | Every selected ledge face moves by the same distance (tilt and end drags stay single) |
 | Ledge face MMB | Every selected face gets the clicked face's new visibility |
-| Ledge edge LMB drag | Same Local / Global rule as box edges, across any number of ledges |
+| Ledge edge / corner LMB drag | Same Local / Global rule as box edges and corners, across any number of ledges |
+
+**Corners (boxes and ledges).** Every corner of a box (8) and of a ledge (4 at each end) has a small
+handle (`GPEditShared.CornerPx` = 12 px hover; face handles win over corners, corners over edges).
+LMB click selects it (Ctrl adds / removes), LMB drag moves that one corner: a box corner directly
+(welded partners follow through the seam solver), a ledge corner through its corner offset. The
+coordinates come from the three axes that meet at the corner (`VertexCoordinates`): in Local the
+three edges at the corner, each continued out of the shape; in Global the object's own axes (the
+box's local axes; a ledge's cross-section right / up / along the path at that end). The two more
+horizontal axes (by world up) are the plane the corner moves in; Ctrl is the most vertical one.
+Shift locks to one axis. Alt pressed during the drag also moves the corner across the shape along
+the dominant movement axis, the opposite way. RMB and MMB do nothing on a corner.
 
 Across all Grey Primitives, RMB/MMB click actions run only on release of the pressed button.
 This includes box edge splitting and face hide/show, road/pipe vertex insertion and deletion,
@@ -738,6 +766,7 @@ rebuild; its spline controls are not offered.
 | Start / End | Range on the source path, as segment index + fraction of that segment's length | dragged stretch |
 | Base Width | Ledge width, measured outward from its inner side | 1 |
 | Base Height | Ledge height, measured down from its top | 3 |
+| Side subdivision | A ledge's sides are its main faces, so they are cut like a top face of the same size: round(height x density x Side multiplier x 1.2) - 1 cuts. A normal road keeps round(height x density x Side multiplier) - 2, which leaves a default 2-high road uncut. An unlinked ledge is a normal road again | - |
 | Inset | How far the inner side sits inside the source edge (0 = flush); inner face drag only | 0 |
 | Rise | Top above the source edge (0 = level); top face drag only | 0 |
 | Tilt | Lean of the cross-section, degrees, +/-85 (0 = vertical, + = top away from the road); Ctrl + top / bottom face drag only | 0 |
@@ -760,6 +789,8 @@ them on ledges, and a road's own ledges follow its edges without them.
   bottom centre line, on the bottom handle around its top centre line (Tilt changes, and Inset
   and Rise move so that line stays put; mode chosen at the press); MMB on a face or end handle
   hides / shows that face. The panel has no face toggles for a ledge.
+- **Corners (selected ledge):** see "Corners (boxes and ledges)" under Sub-object selection. A
+  corner drag changes one of the 8 corner offsets, so an end corner can be pulled away on its own.
 - **Edges (selected ledge):** the ledge's 12 edges (4 along its length, 4 across and 4 up its two
   ends) work like box edges: hover highlights the edge and shows its coordinates, LMB click
   selects it (Ctrl adds / removes), LMB drag moves its two corners so the faces next to it slope.
@@ -901,7 +932,26 @@ not a small density: the mesher merges outline corners closer than half a grid c
 coarse grid bends cuts. The drag-end rebuild (`GreyPrimitive.EndDeferredPersist`) meshes at
 full subdivision and runs inputs before the compounds and Boolean Results built from them
 (`CollectGeometryInputs`), because a compound combines its parts' finished meshes. Other
-primitive types are not reduced.
+primitive types are not reduced on their own, but a road that is an input of a Boolean is: in a
+draft bake its solid keeps only the rings its bends need (one per 10 degrees of turning, two per
+segment at least) and no subdivision across its faces, both in the cut part and in the untouched
+part the result shows. Every edit of an input is a draft: Scene View drags (boxes, splines,
+ledges, gaps, transform moves) defer persistence themselves, and a change made while an Inspector
+or panel control is held (a slider, a dragged label) opens the same scope through
+`GreyBooleanOrchestrator.DeferWhileControlHeld`, which closes it on the first editor update after
+the control is released.
+
+**Re-cuts are coalesced during an edit.** A drag raises far more events than a Boolean can be
+re-cut for, and rebuilding on each one lets them pile up: the drag falls further behind the longer
+it lasts and the release waits for the backlog. So while persistence is deferred,
+`GreyBooleanOrchestrator.ReBakeFrom` and the live watcher only record what changed
+(`RebuildChangedCoalesced`); everything recorded is rebuilt together on an editor update, never
+sooner after a rebuild than that rebuild took (capped at 0.5 s), so input is handled in between.
+What is still waiting when the scope closes joins the scope's own closing pass
+(`GreyPrimitive.DeferredPersistEnding`, `QueueDeferredRebuild`) and is rebuilt once, in full.
+Outside an edit a re-cut is immediate, as before. Edit Mode drags re-apply on a key event only when
+it changes Ctrl, Shift or Alt (`GPEdit.DragModifiersChanged`): a held key repeats its KeyDown many
+times a second, and each repeat used to rebuild the dragged primitive and re-cut its Booleans.
 
 Explode Boolean (Inspector, and the Scene View panel on a Boolean Result) dissolves the whole
 tree containing the selection in one Undo step. Every input returns to the outermost result's
@@ -928,28 +978,47 @@ Existing box-only compound references and legacy hierarchy ownership remain read
 **Roads and ledges in Booleans.** A Greyroad (a road or a ledge) can be the Operator of any
 Boolean and can be a Subject itself; the Operator field shows on Greyroads in the Inspector and the
 panel. Road with road, ledge with ledge and road with box all work, as do chains.
-- **Solid:** a road's solid is built from its rings (`Greyroad.AddSolidTriangles`), never from its
+- **Solid:** a road's solid is built from its rings (`Greyroad.AddSolidPatches`), never from its
   render mesh: all six faces of every stretch between gaps, so hidden faces and gaps still give a
   closed shape. A Subject road's hidden faces stay unrendered in the result; a gap's caps always
-  show. A Subject road uses the render mesh's subdivision, so an uncut stretch is identical to the
-  road's own mesh; an Operator road uses one quad per face and ring step.
+  show.
 - **Only the overlap is cut:** only the ring steps whose bounds touch the other input's bounds (plus
-  one step each side) go through the CSG, closed off by internal caps. The rest of a Subject road is
-  added to the result untouched and the internal caps are dropped; the rest of an Operator road is
-  left out. So the cost follows the size of the overlap, not the length of the road. A road inside a
-  compound goes through whole.
+  one step each side) go through the CSG, closed off by internal caps. They are handed over as
+  strips of quads: one quad per face and ring step (the CSG sees two triangles), up to 32 ring steps
+  per strip, each cap a strip of one quad. The rest of a Subject road is added to the result
+  untouched, as the render mesh's own triangles, and the internal caps are dropped; the rest of an
+  Operator road is left out. So the cost follows the size of the overlap, not the length of the
+  road. A road inside a compound goes through whole.
+- **A cutter is resampled:** an Operator road's own rings are never seen, so its solid is not built
+  on them. Its rings are spaced evenly at the result's cell size (1 / density, `ringSpacing` of
+  `Greyroad.AddSolidPatches`), with one per 10 degrees of turning at least. The cut it leaves on a
+  box face then has about one vertex per grid cell. Measured offline on a box face with a curved
+  cut: a cutter with five vertices per cell gave 12 to 24 triangles under 10 degrees, a cutter at
+  cell size gave none. The face grid keeps its rule of a line through every cut corner; limiting it
+  to sharp corners was tried and gave more thin triangles, because the cells the curve clips are
+  then left to ear clipping.
 - **Several cuts on one road** (road − A − B ..., each cut a Boolean Result whose Subject is the
   previous result): the outer result does not read the inner result's solid. It rebuilds the chain
   from the road (`GreyBooleanResult.ComputeRoadChainSolid`): the ring steps near any Operator of the
   chain are cut by each Operator in turn, inner Operators' faces are frozen to their cut level as in
   any chain (so each cut keeps its own material slot), and the rest of the road joins untouched.
-- **Look:** every CSG fragment of a road is traced to its source triangle (tag `k_SourceBase` +
-  index into the result's source table, which also holds the fragment's role: Subject, hidden,
-  Operator or a frozen cut level). Fragments are emitted as they are, with normals interpolated from
-  the road's smooth per-face normals and, on Subject faces, the road's own UVs, so a cut road shades
-  and textures like the uncut one. Cut faces made by a road Operator get the road's smooth normals
-  (inverted) and the usual box-projected UVs and cut material. Source triangles are copied into an
-  outer result's table when results are chained.
+- **Look:** every CSG fragment of a road is traced to its source patch (tag `k_SourceBase` + index
+  into the result's source table, which also holds the patch's role: Subject, hidden, Operator or a
+  frozen cut level). The cut part is not emitted as fragments: each strip is rebuilt as one surface,
+  the way a box face is (`GreyBooleanResult.TryMeshStrip`). Its fragments are mapped into the strip's
+  2D frame (X along the strip, one nominal quad length per quad; Y across it) through their own
+  quad's parameter space, unioned into one outline, and clipped by a grid fitted to that outline.
+  The grid has a fixed line at every joint between quads (`GreyFaceOutline.TryTriangulate`'s
+  `fixedColumns`: always present, and their points only slide along them), because the surface bends
+  there and no triangle may span a bend; between the joints it has the cells an uncut quad is
+  rendered with (the road's subdivision across the face; a cut face made by a road Operator is
+  divided at the result's cell size in both directions instead) plus lines through the cut corners. Grid
+  points go back onto the quads' CSG surface and take their normal and, on Subject faces, their UV
+  from the quad's corners, so a cut road shades and textures like the uncut one. An uncut strip
+  comes out as the road's own grid. Cut faces made by a road Operator are rebuilt the same way, with
+  the road's smooth normals (inverted) and the usual box-projected UVs and cut material. A strip that
+  cannot be rebuilt (a collapsed quad, an outline failure) keeps its exact fragments and logs a
+  warning. Source patches are copied into an outer result's table when results are chained.
 - **Live re-cut:** every `GreyPrimitive.RebuildMesh` raises `GreyPrimitive.Rebuilt`; while the Edit
   Mode hook is live (`GreyBooleanOrchestrator.FollowRoadRebuilds`, switched by `GPEdit.Subscribe`)
   a rebuilt road re-bakes the Booleans it feeds. This covers spline, ledge, gap and Link edits and a
@@ -961,8 +1030,9 @@ panel. Road with road, ledge with ledge and road with box all work, as do chains
   result and keeps following its source road. Link accepts a click on a Boolean Result as its
   Subject road.
 - **Limits:** a road that overlaps the other input along most of its length is cut whole and can be
-  slow or exceed the BSP depth limit (logged; the uncut Subject is kept). Width subdivision of an
-  Operator road is not carried into its cut faces.
+  slow or exceed the BSP depth limit (logged; the uncut Subject is kept). Along a joint, grid lines
+  through a cut corner in one strip have no counterpart in the neighbouring strip or in the untouched
+  part, so vertices on that straight edge do not all pair up (as between two box faces).
 
 **Files:**
 - `GPEdit.cs` — toggle state, hotkey, and the `duringSceneGui` dispatch by primitive type
