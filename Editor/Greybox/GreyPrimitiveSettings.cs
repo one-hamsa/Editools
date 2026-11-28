@@ -53,8 +53,10 @@ static class GreyPrimitiveSettings
         go.transform.SetParent(parent, false);
         Undo.RegisterCreatedObjectUndo(go, $"Create {name}");
 
-        go.AddComponent<T>();
+        // The collider goes first: adding the primitive rebuilds its mesh, which assigns the collider
+        // mesh and its Convex flag to a MeshCollider that is already there.
         if (meshCollider ?? DefaultMeshCollider) go.AddComponent<MeshCollider>();
+        go.AddComponent<T>();
 
         var mr = go.GetComponent<MeshRenderer>();
         if (mr != null)

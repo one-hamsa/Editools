@@ -24,6 +24,17 @@ public enum PlanarUvProjection
 }
 
 /// <summary>
+/// Whether a grey primitive's rebuild sets <c>MeshCollider.convex</c>. On sets it from the shape on
+/// every rebuild; Off never writes the flag, so it stays as set on the MeshCollider.
+/// </summary>
+public enum GreyAutoConvexMode
+{
+    UseEditoolsSetting = 0,
+    On,
+    Off,
+}
+
+/// <summary>
 /// Base class for grey primitives. Owns the serialized mesh and exposes <see cref="RebuildMesh"/>;
 /// rebuilds run only when explicitly triggered — inspector change-check, scene tools, undo/redo,
 /// the "Rebuild Mesh" button, <see cref="Reset"/>, or the split of a freshly duplicated or pasted
@@ -87,6 +98,43 @@ public abstract class GreyPrimitive : MonoBehaviour
     {
         get => _flipFaces;
         set => _flipFaces = value;
+    }
+
+    // ─── Auto Convex ─────────────────────────────────────────────
+
+    [SerializeField]
+    [Tooltip("Whether a rebuild sets Convex on this object's MeshCollider. On: Convex is enabled only " +
+             "for a Greybox with at least 2 visible faces, Flip Faces off, no Boolean, and corners forming " +
+             "a convex shape; every other shape gets Convex disabled. Off: the rebuild leaves Convex as set on " +
+             "the MeshCollider. Use Editools Setting follows Editools Settings > Grey Primitives > " +
+             "Auto Convex. Trigger colliders are never changed.")]
+    GreyAutoConvexMode _autoConvex = GreyAutoConvexMode.UseEditoolsSetting;
+
+    public GreyAutoConvexMode AutoConvex
+    {
+        get => _autoConvex;
+        set => _autoConvex = value;
+    }
+
+    /// <summary>Auto convex state of primitives set to <see cref="GreyAutoConvexMode.UseEditoolsSetting"/>. Set from Editools Settings.</summary>
+    public static bool AutoConvexDefault { get; set; } = true;
+
+    /// <summary>
+    /// True when the convex hull of the collider mesh stays inside the shape, behind its faces, so a
+    /// convex MeshCollider covers no space in front of a face.
+    /// </summary>
+    protected virtual bool ConvexHullStaysInsideShape => false;
+
+    bool AutoConvexEnabled => _autoConvex == GreyAutoConvexMode.On
+        || (_autoConvex == GreyAutoConvexMode.UseEditoolsSetting && AutoConvexDefault);
+
+    bool ShouldColliderBeConvex()
+    {
+#if UNITY_EDITOR
+        // A convex collider cooks its hull on every mesh assignment; the drag-end rebuild decides.
+        if (s_deferPersist) return false;
+#endif
+        return !_flipFaces && _booleanOperator == null && GreyGeometry.Owner(this) == null && ConvexHullStaysInsideShape;
     }
 
     // ─── Boolean ─────────────────────────────────────────────────
@@ -258,7 +306,7 @@ public abstract class GreyPrimitive : MonoBehaviour
         if (mf != null) mf.sharedMesh = _mesh;
 
         var mc = GetComponent<MeshCollider>();
-        if (mc != null) mc.sharedMesh = colliderMesh;
+        if (mc != null) AssignColliderMesh(mc, colliderMesh);
 
 #if UNITY_EDITOR
         if (!s_deferPersist) PersistBakedMeshes();
@@ -284,9 +332,21 @@ public abstract class GreyPrimitive : MonoBehaviour
             Debug.LogError($"[Greybox] '{name}' has no MeshCollider to set — add one first.");
             return;
         }
-        mc.sharedMesh = _colliderMesh;
+        AssignColliderMesh(mc, _colliderMesh);
     }
 #endif
+
+    /// <summary>Sets the MeshCollider's mesh and, when Auto Convex applies, its Convex flag.</summary>
+    void AssignColliderMesh(MeshCollider mc, Mesh colliderMesh)
+    {
+        // A trigger MeshCollider must stay convex, and it blocks nothing.
+        bool autoConvex = AutoConvexEnabled && !mc.isTrigger;
+        bool convex = autoConvex && ShouldColliderBeConvex();
+        // Cleared before the assignment so a hull is not cooked for a mesh that must not have one.
+        if (autoConvex && !convex) mc.convex = false;
+        mc.sharedMesh = colliderMesh;
+        if (convex) mc.convex = true;
+    }
 
     // ─── Subdivision ─────────────────────────────────────────────
 

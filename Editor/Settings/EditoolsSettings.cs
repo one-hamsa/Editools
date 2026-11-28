@@ -146,6 +146,11 @@ sealed class EditoolsSettings : ScriptableSingleton<EditoolsSettings>
 	public int greyDefaultLayer;
 	[Tooltip("Add a MeshCollider to new primitives.")]
 	public bool greyDefaultMeshCollider = true;
+	[Tooltip("On each rebuild, set Convex on a grey primitive's MeshCollider from its shape: enabled only for a " +
+	         "Greybox with at least 2 visible faces, Flip Faces off, no Boolean, and corners forming a convex shape; disabled for " +
+	         "every other shape. Off leaves Convex as set on each MeshCollider. Each primitive can override this " +
+	         "with its Auto Convex field. Existing primitives update on their next rebuild.")]
+	public bool greyAutoConvex = true;
 	[Tooltip("Recenter Greybox pivots after shape edits without moving the geometry or child objects.")]
 	public bool greyAutoUpdatePivot = true;
 	[Tooltip("While an edit drag is in progress (moving their inputs, Edit Mode drags), Boolean Results are meshed " +
@@ -249,7 +254,11 @@ sealed class EditoolsSettings : ScriptableSingleton<EditoolsSettings>
 	}
 
 	/// <summary>Copies the values runtime-assembly code reads into its statics.</summary>
-	void PushRuntimeValues() => GreyPrimitive.DraftWhileDeferred = greyBooleanSimplifyWhileDragging;
+	void PushRuntimeValues()
+	{
+		GreyPrimitive.DraftWhileDeferred = greyBooleanSimplifyWhileDragging;
+		GreyPrimitive.AutoConvexDefault = greyAutoConvex;
+	}
 
 	internal static void RaiseChanged() => Changed?.Invoke();
 

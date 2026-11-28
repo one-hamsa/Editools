@@ -125,6 +125,7 @@ static class EditoolsFunctions
 		layer.intValue = EditorGUILayout.LayerField(new GUIContent("Default Layer", layer.tooltip), layer.intValue);
 
 		Field(so, nameof(EditoolsSettings.greyDefaultMeshCollider), "Mesh Collider");
+		Field(so, nameof(EditoolsSettings.greyAutoConvex), "Auto Convex");
 
 		EditorGUILayout.LabelField("Greybox", EditorStyles.boldLabel);
 		Field(so, nameof(EditoolsSettings.greyboxDefaultScale), "Default Scale");

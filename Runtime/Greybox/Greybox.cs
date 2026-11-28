@@ -147,6 +147,85 @@ public class Greybox : GreyPrimitive
 
     public override bool UsesColliderMesh => true; // bakes a low-poly collider twin
 
+    // Both relative to the corner bounds diagonal.
+    // How far a corner of another face may sit in front of a face's plane.
+    const float k_ConvexTolerance = 1e-4f;
+    // How far a face's fourth corner may sit off the plane of its other three (a non-planar face).
+    const float k_MaxFaceTwist = 0.1f;
+
+    // The 8 corners form a convex shape: the corners of the other faces are on or behind every face.
+    // The hull is cooked from the visible faces' corners, so with hidden faces it stays inside that
+    // shape, behind every visible face. A single visible face has only coplanar corners: no hull.
+    // A non-planar face is accepted up to k_MaxFaceTwist: the hull then covers the fold along the
+    // face's diagonal.
+    protected override bool ConvexHullStaysInsideShape
+    {
+        get
+        {
+            int visibleFaces = 0;
+            for (int face = 0; face < 6; face++)
+                if (IsFaceVisible(face)) visibleFaces++;
+            if (visibleFaces < 2) return false;
+
+            Vector3 min = _corners[0], max = _corners[0];
+            for (int i = 1; i < 8; i++)
+            {
+                min = Vector3.Min(min, _corners[i]);
+                max = Vector3.Max(max, _corners[i]);
+            }
+            float diagonal = (max - min).magnitude;
+            float tolerance = diagonal * k_ConvexTolerance;
+            float maxTwist = diagonal * k_MaxFaceTwist;
+
+            bool hasVolume = false;
+            for (int face = 0; face < 6; face++)
+            {
+                int fixedComp = s_faceParams[face, 0];
+                int fixedVal  = s_faceParams[face, 1];
+                int sComp     = s_faceParams[face, 2];
+                int tComp     = s_faceParams[face, 3];
+
+                // The face's corners in winding order.
+                Vector3 a = SampleFace(fixedComp, fixedVal, sComp, tComp, 0f, 0f);
+                Vector3 b = SampleFace(fixedComp, fixedVal, sComp, tComp, 1f, 0f);
+                Vector3 c = SampleFace(fixedComp, fixedVal, sComp, tComp, 1f, 1f);
+                Vector3 d = SampleFace(fixedComp, fixedVal, sComp, tComp, 0f, 1f);
+
+                // Both diagonals: the hull of a non-planar face can use either one.
+                if (!CornersBehindTriangle(a, b, c, fixedComp, fixedVal, tolerance, maxTwist, ref hasVolume)) return false;
+                if (!CornersBehindTriangle(a, c, d, fixedComp, fixedVal, tolerance, maxTwist, ref hasVolume)) return false;
+                if (!CornersBehindTriangle(a, b, d, fixedComp, fixedVal, tolerance, maxTwist, ref hasVolume)) return false;
+                if (!CornersBehindTriangle(b, c, d, fixedComp, fixedVal, tolerance, maxTwist, ref hasVolume)) return false;
+            }
+            // Coplanar corners have no hull to cook.
+            return hasVolume;
+        }
+    }
+
+    bool CornersBehindTriangle(Vector3 a, Vector3 b, Vector3 c, int fixedComp, int fixedVal,
+        float tolerance, float maxTwist, ref bool hasVolume)
+    {
+        // Unnormalized: distances are compared scaled by the normal's length, which stays exact on tiny meshes.
+        Vector3 normal = Vector3.Cross(b - a, c - a);
+        float normalLength = normal.magnitude;
+        // A face collapsed to an edge or a point (a wedge) has no surface to test.
+        if (normalLength == 0f) return true;
+
+        for (int i = 0; i < 8; i++)
+        {
+            float distance = Vector3.Dot(normal, _corners[i] - a);
+            bool onFace = ((i >> fixedComp) & 1) == fixedVal;
+            if (onFace)
+            {
+                if (Mathf.Abs(distance) > maxTwist * normalLength) return false;
+                continue;
+            }
+            if (distance > tolerance * normalLength) return false;
+            if (distance < -tolerance * normalLength) hasVolume = true;
+        }
+        return true;
+    }
+
     // ─── Seam Link ──────────────────────────────────────────────
     //
     // A "linked" greybox is produced by QuickTransform's RMB extrude. Its seam face is welded 1:1
