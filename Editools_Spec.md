@@ -551,6 +551,7 @@ manager. The manager and primitive share the creation Undo step.
 - `RebuildMesh()` — 6 quads × 2 triangles = 12 tris; per-face vertices for flat normals; updates both `MeshFilter.sharedMesh` and `MeshCollider.sharedMesh`
 - UVs: per-face, scaled by `_uvTileScale` (default 0). At 0 the render mesh has no UVs, unless a Planar UV projection is set (then 0 acts as 1). A boolean result follows its subject Greybox's scale
 - Collider twin (Greybox, boolean result, compound): positions and one triangle list only — no normals, UVs or submeshes, vertices welded by position
+- **Auto Convex** (`GreyPrimitive.RebuildMesh`): each rebuild sets `MeshCollider.convex` from the shape. Convex is enabled only for a Greybox with at least 2 visible faces (`IsFaceVisible`; one face has only coplanar corners), Flip Faces off, no Boolean (not a Subject, not owned by a Boolean Result or compound), and corners forming a convex shape with volume. Hidden faces are allowed: the hull is cooked from the visible faces' corners, so it stays inside the box, behind every visible face (`Greybox.ConvexHullStaysInsideShape`: the corners of the other faces are on or behind every face, tested on both diagonals of the face, tolerance 1e-4 of the corner bounds diagonal; a non-planar face is accepted while its fourth corner is within 0.1 of that diagonal from the plane of the other three, and the hull then covers the fold along the face's diagonal; a collapsed face is allowed). Every other shape and type gets it disabled. During an edit drag it is disabled and decided by the drag-end rebuild. Switch: `EditoolsSettings.greyAutoConvex` (Grey Primitives > Auto Convex, default on), overridden per primitive by `_autoConvex` (Use Editools Setting / On / Off). Off never writes the flag. Trigger colliders are never changed. Nothing rebuilds on load, so an existing primitive gets the flag on its next rebuild
 - `GetWorldCorners()` — returns 8 corners transformed to world space (used by QuickTransform)
 - **Mesh persistence** (`GreyPrimitive.PrepareBakeTargets` / `PersistBakedMeshes`, all push-based at bake time — nothing rebuilds on load or domain reload):
   - Scene-owned (plain scene object, prefab instance in a scene, unpacked instance) → meshes serialized scene-embedded and rewritten in place on rebake; a duplicated or pasted object splits off its own meshes when it is created (`GreyPrimitive.SplitSharedSceneEmbeddedMeshes`, from the `CreateGameObjectHierarchy` change event), and any primitive whose mesh another primitive still references splits off on its next rebake
@@ -677,7 +678,7 @@ handles and a road's anchored (linked) first or last vertex are not.
 | Ledge edge / corner LMB drag | Same Local / Global rule as box edges and corners, across any number of ledges |
 
 **Corners (boxes and ledges).** Every corner of a box (8) and of a ledge (4 at each end) has a small
-handle (`GPEditShared.CornerPx` = 12 px hover; face handles win over corners, corners over edges).
+handle (`GPEditShared.CornerPx` = 5 px hover, the size of the drawn dot; face handles win over corners, corners over edges).
 LMB click selects it (Ctrl adds / removes), LMB drag moves that one corner: a box corner directly
 (welded partners follow through the seam solver), a ledge corner through its corner offset. The
 coordinates come from the three axes that meet at the corner (`VertexCoordinates`): in Local the
@@ -790,6 +791,7 @@ rebuild; its spline controls are not offered.
 | Base Width | Ledge width, measured outward from its inner side | 1 |
 | Base Height | Ledge height, measured down from its top | 3 |
 | Side subdivision | Same rule as a road's and as its top face: see "Cell size (all Grey Primitives)" | - |
+| UVs | Every face has its own UV, laid out like a road's top: U spans 0-1 across the face, V repeats by path length; the texture is not mirrored on any face. An end cap spans U 0-1 across and V by height above its bottom. The road's UV multipliers and offsets apply to every face. A normal road keeps the top-down projection (sides and caps take the texture's edge column) | - |
 | Inset | How far the inner side sits inside the source edge (0 = flush); inner face drag only | 0 |
 | Rise | Top above the source edge (0 = level); top face drag only | 0 |
 | Tilt | Lean of the cross-section, degrees, +/-85 (0 = vertical, + = top away from the road); Ctrl + top / bottom face drag only | 0 |
@@ -832,8 +834,13 @@ them on ledges, and a road's own ledges follow its edges without them.
   carried over, so it is a plain box against the unsloped face). End handle: the new ledge
   continues along the road from that end to the cursor with the same cross-section (that end's
   corner offsets). A press without a drag, or an end already at the end of the road, makes nothing.
-- **Unlink:** panel button, or the Inspector's "Ledge of <source>" row. The ledge becomes a normal road on its current path (pivot
-  recentered) and leaves the folder. There is no relink.
+- **Unlink:** panel button, or the Inspector's "Ledge of <source>" row. The ledge becomes a normal road (pivot
+  recentered) and leaves the folder; its shape and texture mapping stay. `Greyroad.UnlinkLedge` bakes the derived
+  path into the road's own data first: vertices are added on the path until the road's own spline follows it
+  (within 0.5% of the ledge width, 64 vertices at most), Spline Smoothing and Banking Relaxation are set to 0 so
+  the stored handles and banking are used as written, the per-face UV layout is kept (`_perFaceUv`), and V keeps
+  following the source's path length (`_uvPathLengthScale` / `_uvPathLengthOffset`). Ring positions come from the
+  road's own density afterwards, so the mesh is near-identical, not vertex-for-vertex. There is no relink.
 - **Hierarchy:** the source and its ledges are siblings in a component-less folder
   `Linked Greyroads`, created in the source's place with the first ledge. A folder that holds
   only that source and its ledges is reused; it is removed when the last ledge is unlinked. A

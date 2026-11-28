@@ -113,7 +113,7 @@ public class Greyroad : GreyPrimitive
     [SerializeField]
     [Tooltip("Tiling multiplier for the U texture coordinate. U spans 0-1 across the road's " +
              "full width (top-down projection), regardless of the actual width. 1 = one texture " +
-             "repeat across the width.")]
+             "repeat across the width. On a ledge every face spans 0-1 across itself instead.")]
     float _uvUMultiplier = 1f;
 
     [SerializeField]
@@ -191,6 +191,24 @@ public class Greyroad : GreyPrimitive
     [HideInInspector]
     [Tooltip("Reverse index: ledges that follow this road. They are rebuilt whenever this road is.")]
     List<Greyroad> _ledges = new List<Greyroad>();
+
+    [SerializeField]
+    [HideInInspector]
+    [Tooltip("Every face spans U 0-1 across itself, as on a ledge, instead of the top-down projection. " +
+             "Set when a ledge is unlinked, so its texture mapping stays as it was.")]
+    bool _perFaceUv;
+
+    [SerializeField]
+    [HideInInspector]
+    [Tooltip("Multiplier on a ring's path length before the V texture coordinate is computed. 1 = the road's " +
+             "own path length. Set when a ledge is unlinked: its V followed the source road's path length.")]
+    float _uvPathLengthScale = 1f;
+
+    [SerializeField]
+    [HideInInspector]
+    [Tooltip("Path length, in local units, added to a ring's scaled path length before the V texture coordinate " +
+             "is computed. Set when a ledge is unlinked: its V started at its range start on the source road.")]
+    float _uvPathLengthOffset;
 
     // ─── Branch anchor ──────────────────────────────────────────
 
@@ -454,6 +472,14 @@ public class Greyroad : GreyPrimitive
         _ledgeSide = side >= 0 ? 1 : -1;
         SetLedgeRange(start, end);
         source.AddLedge(this);
+        ResetUnlinkedLedgeUv();
+    }
+
+    void ResetUnlinkedLedgeUv()
+    {
+        _perFaceUv = false;
+        _uvPathLengthScale = 1f;
+        _uvPathLengthOffset = 0f;
     }
 
     /// <summary>Sets the range of the source's length the ledge covers, clamped to the source's path.</summary>
@@ -464,9 +490,15 @@ public class Greyroad : GreyPrimitive
         _ledgeEnd = Mathf.Clamp(end, _ledgeStart + MinLedgeSpan, max);
     }
 
-    /// <summary>Severs the ledge link. The road keeps its last derived vertices and becomes a normal road.</summary>
+    /// <summary>
+    /// Severs the ledge link. The road becomes a normal road that keeps the ledge's path and texture
+    /// mapping in its own data. Rebuild afterwards.
+    /// </summary>
     public void UnlinkLedge()
     {
+        // Legitimate filter: without a live source there is no derived path to keep; the road
+        // stays on its last synced vertices.
+        if (IsLedge) BakeLedgePath();
         // Legitimate filter: the source may have been deleted already.
         if (_ledgeSource != null) _ledgeSource._ledges.Remove(this);
         _ledgeSource = null;
@@ -1064,6 +1096,7 @@ public class Greyroad : GreyPrimitive
         _splineSmoothing = 0.5f;
         _activeFaces = DefaultActiveFaces();
         _cornerOffsets = Array.Empty<Vector3>();
+        ResetUnlinkedLedgeUv();
     }
 
     // ─── Mesh generation ────────────────────────────────────────
@@ -1516,14 +1549,22 @@ public class Greyroad : GreyPrimitive
         return frames;
     }
 
+    static readonly List<int> s_ledgeVertexRings = new List<int>(32);
+
     /// <summary>
     /// Overwrites a ledge's stored vertices with points on its derived path (both ends plus one per
-    /// source vertex crossed), so code that reads the vertices and a later unlink see the real path.
+    /// source vertex crossed), so code that reads the vertices sees the real path.
     /// </summary>
     void SyncLedgeVertices(RingFrame[] frames)
     {
-        _vertices.Clear();
-        Vector3 refUp = transform.InverseTransformDirection(Vector3.up).normalized;
+        PickLedgeVertexRings(frames, s_ledgeVertexRings);
+        WriteLedgeVertices(frames, s_ledgeVertexRings);
+    }
+
+    /// <summary>Rings of a ledge's derived path that become its vertices: both ends plus one per source vertex crossed.</summary>
+    static void PickLedgeVertexRings(RingFrame[] frames, List<int> rings)
+    {
+        rings.Clear();
         int last = frames.Length - 1;
         for (int i = 0; i <= last; i++)
         {
@@ -1531,8 +1572,22 @@ public class Greyroad : GreyPrimitive
             bool end = i == 0 || i == last;
             bool onSourceVertex = Mathf.Abs(f.param - Mathf.Round(f.param)) < 1e-4f;
             if (!end && !onSourceVertex) continue;
-            if (!end && (f.position - _vertices[_vertices.Count - 1].position).sqrMagnitude < 1e-4f) continue;
+            if (!end && (f.position - frames[rings[rings.Count - 1]].position).sqrMagnitude < 1e-4f) continue;
+            rings.Add(i);
+        }
+    }
 
+    /// <summary>
+    /// Overwrites the stored vertices with one vertex per listed ring: on the ring, handle along its
+    /// tangent, a third of the shorter neighbouring span long, banked like the ring.
+    /// </summary>
+    void WriteLedgeVertices(RingFrame[] frames, List<int> rings)
+    {
+        _vertices.Clear();
+        Vector3 refUp = transform.InverseTransformDirection(Vector3.up).normalized;
+        for (int i = 0; i < rings.Count; i++)
+        {
+            RingFrame f = frames[rings[i]];
             ReferenceFrame(f.tangent, refUp, out _, out Vector3 unbankedUp);
             _vertices.Add(new RoadVertex
             {
@@ -1554,6 +1609,71 @@ public class Greyroad : GreyPrimitive
             _vertices[i] = v;
         }
     }
+
+    /// <summary>Most vertices a ledge's path is baked into when it is unlinked.</summary>
+    const int k_MaxBakedLedgeVertices = 64;
+
+    /// <summary>
+    /// Writes a ledge's derived path into its own data, so the road keeps its path and texture mapping
+    /// once the link is gone: vertices are added on the derived path until the road's own spline follows
+    /// it, the stored handles and banking are used as written, and the V texture coordinate keeps
+    /// following the source's path length.
+    /// </summary>
+    void BakeLedgePath()
+    {
+        RingFrame[] frames = BuildLedgeFrames();
+        int last = frames.Length - 1;
+        // Legitimate filter: a degenerate path has nothing to keep.
+        if (last < 1) return;
+
+        _splineSmoothing = 0f;
+        _bankingRelaxation = 0f;
+
+        var rings = s_ledgeVertexRings;
+        PickLedgeVertexRings(frames, rings);
+        float tolerance = Mathf.Max(0.001f, _baseWidth * 0.005f);
+        while (true)
+        {
+            WriteLedgeVertices(frames, rings);
+            if (rings.Count >= k_MaxBakedLedgeVertices) break;
+
+            // The ring the road's own spline strays furthest from, sideways, becomes the next vertex.
+            int worstRing = -1, insertAt = -1;
+            float worst = tolerance;
+            for (int seg = 0; seg < rings.Count - 1; seg++)
+            {
+                int from = rings[seg], to = rings[seg + 1];
+                float span = frames[to].arcLen - frames[from].arcLen;
+                if (to - from < 2 || span < 1e-6f) continue;
+                GetSegmentControlPoints(seg, out Vector3 p0, out Vector3 p1, out Vector3 p2, out Vector3 p3);
+                for (int ring = from + 1; ring < to; ring++)
+                {
+                    RingFrame f = frames[ring];
+                    float t = (f.arcLen - frames[from].arcLen) / span;
+                    Vector3 offset = EvaluateBezier(p0, p1, p2, p3, t) - f.position;
+                    offset -= f.tangent * Vector3.Dot(offset, f.tangent);
+                    float deviation = offset.magnitude;
+                    if (deviation <= worst) continue;
+                    worst = deviation;
+                    worstRing = ring;
+                    insertAt = seg + 1;
+                }
+            }
+            if (worstRing < 0) break;
+            rings.Insert(insertAt, worstRing);
+        }
+
+        // A ledge's V runs on the source's path length from the range start; the road's own path
+        // starts at 0 and has another length.
+        RingFrame[] ownFrames = BuildFrames(ComputeEffectiveDensity(), 0f, SegmentCount);
+        float ownLength = ownFrames.Length > 1 ? ownFrames[ownFrames.Length - 1].arcLen - ownFrames[0].arcLen : 0f;
+        _perFaceUv = true;
+        _uvPathLengthScale = ownLength > 1e-6f ? (frames[last].arcLen - frames[0].arcLen) / ownLength : 1f;
+        _uvPathLengthOffset = frames[0].arcLen;
+    }
+
+    /// <summary>Path length the V texture coordinate is computed from, for a ring at <paramref name="arcLen"/>.</summary>
+    float UvPathLength(float arcLen) => IsLedge ? arcLen : arcLen * _uvPathLengthScale + _uvPathLengthOffset;
 
     /// <summary>One cross-section of the path the mesh is built from, in world space.</summary>
     public struct PathFrame
@@ -1639,8 +1759,10 @@ public class Greyroad : GreyPrimitive
     /// uvU is the texture U coordinate as a top-down projection: 0 at the left edge (-width),
     /// 1 at the right edge (+width), regardless of the actual width. Side faces sit at a constant
     /// width position, so they get a constant uvU (the texture's edge column stretches down them).
+    /// With <paramref name="faceUv"/> every face spans U 0-1 across itself instead (uvU = u), so the
+    /// texture lies on each face the way it lies on the top.
     /// </summary>
-    void SampleFaceEdge(in RingFrame f, int face, float u, float baseWidth, float baseHeight,
+    void SampleFaceEdge(in RingFrame f, int face, float u, float baseWidth, float baseHeight, bool faceUv,
         out Vector3 pos, out Vector3 normal, out float uvU)
     {
         // Spline runs along the TOP of the road. Top h = 0, bottom h = -fullH.
@@ -1676,7 +1798,7 @@ public class Greyroad : GreyPrimitive
                 break;
         }
         pos = f.position + f.right * w + f.up * h + offset;
-        uvU = halfW > 1e-5f ? (w + halfW) / (2f * halfW) : 0.5f;
+        uvU = faceUv ? u : halfW > 1e-5f ? (w + halfW) / (2f * halfW) : 0.5f;
         uvU = Mathf.Clamp(uvU, k_UvEdgeInset, 1f - k_UvEdgeInset);
     }
 
@@ -1685,17 +1807,18 @@ public class Greyroad : GreyPrimitive
     {
         int baseIndex = verts.Count;
         int slices = Mathf.Max(2, edgeVerts);
+        bool faceUv = IsLedge || _perFaceUv;
 
         for (int ring = 0; ring < ringCount; ring++)
         {
             for (int i = 0; i < slices; i++)
             {
                 float u = i / (float)(slices - 1);
-                SampleFaceEdge(frames[ring], face, u, _baseWidth, _baseHeight, out Vector3 p, out Vector3 n, out float uvU);
+                SampleFaceEdge(frames[ring], face, u, _baseWidth, _baseHeight, faceUv, out Vector3 p, out Vector3 n, out float uvU);
                 verts.Add(p);
                 norms.Add(n);
-                // Top-down projected UV: U spans 0-1 across the width, V repeats by arc length.
-                uvs.Add(new Vector2(uvU * _uvUMultiplier + _uvUOffset, frames[ring].arcLen * _uvVMultiplier + _uvVOffset));
+                // U spans 0-1 across the width (a road: top-down projection; a ledge: each face), V repeats by arc length.
+                uvs.Add(new Vector2(uvU * _uvUMultiplier + _uvUOffset, UvPathLength(frames[ring].arcLen) * _uvVMultiplier + _uvVOffset));
             }
         }
 
@@ -1727,6 +1850,7 @@ public class Greyroad : GreyPrimitive
         int baseIndex = verts.Count;
         int rows = Mathf.Max(2, sN);
         int cols = Mathf.Max(2, wN);
+        bool faceUv = IsLedge || _perFaceUv;
 
         for (int j = 0; j < rows; j++)
         {
@@ -1740,10 +1864,12 @@ public class Greyroad : GreyPrimitive
                     Vector3.Lerp(f.leftBottomOffset, f.rightBottomOffset, su), sv);
                 verts.Add(f.position + f.right * w + f.up * h + offset);
                 norms.Add(normal);
-                // Caps are vertical, so the top-down projection collapses their height axis:
-                // U spans the width, V is the cap's constant arc-length position.
-                float capU = Mathf.Clamp(su, k_UvEdgeInset, 1f - k_UvEdgeInset);
-                uvs.Add(new Vector2(capU * _uvUMultiplier + _uvUOffset, f.arcLen * _uvVMultiplier + _uvVOffset));
+                // A road's caps are vertical, so the top-down projection collapses their height axis:
+                // U spans the width, V is the cap's constant arc-length position. A ledge's cap spans U 0-1
+                // across itself, left to right seen from outside, and V repeats by height above its bottom.
+                float capU = Mathf.Clamp(faceUv && !isStart ? 1f - su : su, k_UvEdgeInset, 1f - k_UvEdgeInset);
+                float capV = faceUv ? fullH * (1f - sv) : UvPathLength(f.arcLen);
+                uvs.Add(new Vector2(capU * _uvUMultiplier + _uvUOffset, capV * _uvVMultiplier + _uvVOffset));
             }
         }
 
