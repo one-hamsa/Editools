@@ -1147,9 +1147,6 @@ public class GreyBooleanResult : GreyPrimitive
         return Math.Max(2e-5d, magnitude * 2e-6d);
     }
 
-    static int Segments(float worldLength, float density) =>
-        density > 0f ? Mathf.Max(1, Mathf.RoundToInt(worldLength * density)) : 1;
-
     /// <summary>
     /// Meshes one source box face: fragments are mapped into the face's (a, b) parameter space (each
     /// CSG triangle half affinely, so straight cut edges stay straight), unioned, clipped by the face's

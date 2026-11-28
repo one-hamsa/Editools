@@ -600,6 +600,29 @@ manager. The manager and primitive share the creation Undo step.
   enters the SnapToSurface flow, like the other creation shortcuts)
 - No Grey Primitive Edit Mode sub-elements — whole-object transforms only
 
+**Cell size (all Grey Primitives).** Every surface is divided by one rule,
+`GreyPrimitive.Segments(worldLength, density)`: cells = max(1, round(world length x density)),
+with density = `VertexDensity x SubdivisionMultiplier` (times the type's own multiplier). At
+density 1 a cell is about one world unit on every primitive; at density 0 a surface is one cell.
+Lengths are world lengths, so the object's scale counts.
+
+- **Greyroad, along the path:** each spline segment gets Segments(world length of the segment,
+  density x Length multiplier) ring steps, and one per 5 degrees it turns (bend plus banking
+  change) at least, so a density of 0 leaves only the rings the bends need.
+- **Greyroad, across:** the top / bottom faces and the side faces each get Segments(mean world
+  length of that face's cross-section edges over the rings, density x Width or Side multiplier).
+  The mean includes the per-vertex width / height multipliers and the corner offsets. Roads and
+  ledges use the same rule.
+- **Ledges, along the path:** a ledge takes its rings from its source road (see Ledges), so its
+  ring spacing is the source's, not its own. Rings of its own would not line up with the
+  source's on a bend and would open gaps between the two meshes.
+- **Greypipe, along the path:** as a road, with one ring step per 15 degrees of turning at
+  least. The rings of a segment are evenly spaced by world distance.
+- **Greypipe, around:** Segments(world circumference over the covered arc, density x Girth
+  multiplier) sides, from the mean girth over the vertices and the object's mean scale, and never
+  fewer than the pipe needs to look round (`Greypipe.RoundnessSides`: 4 sides at girth 0.3, 8
+  at 1, 12 at 5, 2 more per doubling; scaled by the arc and the Girth multiplier, not by density).
+
 ### 13. Grey Primitive Edit Mode (Editor, `Editor/GPEditMode/`)
 
 A continuous, always-on editing layer for the **selected** Grey Primitive (Greybox / Greypipe /
@@ -766,7 +789,7 @@ rebuild; its spline controls are not offered.
 | Start / End | Range on the source path, as segment index + fraction of that segment's length | dragged stretch |
 | Base Width | Ledge width, measured outward from its inner side | 1 |
 | Base Height | Ledge height, measured down from its top | 3 |
-| Side subdivision | A ledge's sides are its main faces, so they are cut like a top face of the same size: round(height x density x Side multiplier x 1.2) - 1 cuts. A normal road keeps round(height x density x Side multiplier) - 2, which leaves a default 2-high road uncut. An unlinked ledge is a normal road again | - |
+| Side subdivision | Same rule as a road's and as its top face: see "Cell size (all Grey Primitives)" | - |
 | Inset | How far the inner side sits inside the source edge (0 = flush); inner face drag only | 0 |
 | Rise | Top above the source edge (0 = level); top face drag only | 0 |
 | Tilt | Lean of the cross-section, degrees, +/-85 (0 = vertical, + = top away from the road); Ctrl + top / bottom face drag only | 0 |

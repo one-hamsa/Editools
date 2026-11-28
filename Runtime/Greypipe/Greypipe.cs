@@ -34,12 +34,13 @@ public class Greypipe : GreyPrimitive
     float _baseGirth = 0.5f;
 
     [SerializeField]
-    [Tooltip("Multiplier for ring density along the pipe's length. Higher = more rings.")]
+    [Tooltip("Multiplier for ring density along the pipe's length. At 1 a ring step is about as long as a " +
+             "box cell at the same density, in world units. Bends add rings whatever the density.")]
     float _lengthSubdivMultiplier = 1f;
 
     [SerializeField]
-    [Tooltip("Multiplier for circumference (side) subdivision density. Side count is auto-derived " +
-             "from girth and vertex density; this multiplier tweaks the result manually.")]
+    [Tooltip("Multiplier for the number of sides around the pipe. At 1 a side is about as wide as a box " +
+             "cell at the same density, in world units, and never fewer than a pipe of that girth needs to look round.")]
     float _girthSubdivMultiplier = 1f;
 
     // Below one degree the cross-section collapses to nothing to sweep.
@@ -609,10 +610,24 @@ public class Greypipe : GreyPrimitive
         public float girth;
     }
 
+    // Samples of a segment's world length table.
+    const int k_LengthSamples = 32;
+    // One ring step per this many degrees a segment turns, whatever the density.
+    const float k_DegreesPerRingStep = 15f;
+
+    /// <summary>
+    /// Rings along the spline. A segment gets one ring step per world unit of its length at density 1
+    /// (times the length multiplier), and one per <see cref="k_DegreesPerRingStep"/> degrees it turns at
+    /// least; a density of 0 leaves only those. The rings of a segment are evenly spaced by world distance.
+    /// </summary>
     List<SplineSample> SampleSpline(float density)
     {
-        var samples = new List<SplineSample>();
         int segCount = _vertices.Count - 1;
+        var samples = new List<SplineSample>(segCount * 8 + 1);
+        Matrix4x4 toWorld = transform.localToWorldMatrix;
+        float lengthMultiplier = Mathf.Max(0.1f, _lengthSubdivMultiplier) * GetManagerLengthMultiplier();
+        // World distance from the segment's start to each sample of its Bezier parameter.
+        var worldLen = new float[k_LengthSamples + 1];
 
         for (int seg = 0; seg < segCount; seg++)
         {
@@ -621,12 +636,28 @@ public class Greypipe : GreyPrimitive
 
             GetSegmentControlPoints(seg, out Vector3 p0, out Vector3 p1, out Vector3 p2, out Vector3 p3);
 
-            int subdivs = ComputeSegmentSubdivisions(p0, p1, p2, p3, density);
-
-            int startT = (seg == 0) ? 0 : 1;
-            for (int i = startT; i <= subdivs; i++)
+            Vector3 prev = p0;
+            for (int k = 1; k <= k_LengthSamples; k++)
             {
-                float t = i / (float)subdivs;
+                Vector3 pos = EvaluateBezier(p0, p1, p2, p3, k / (float)k_LengthSamples);
+                worldLen[k] = worldLen[k - 1] + toWorld.MultiplyVector(pos - prev).magnitude;
+                prev = pos;
+            }
+            float segWorldLen = worldLen[k_LengthSamples];
+            float turning = Vector3.Angle(p1 - p0, p2 - p1) + Vector3.Angle(p2 - p1, p3 - p2);
+            int steps = Mathf.Clamp(
+                Mathf.Max(Segments(segWorldLen, density * lengthMultiplier), Mathf.CeilToInt(turning / k_DegreesPerRingStep)), 1, 4096);
+
+            int cursor = 0;
+            int startStep = (seg == 0) ? 0 : 1;
+            for (int i = startStep; i <= steps; i++)
+            {
+                // The Bezier parameter at the ring's share of the segment's world length.
+                float target = segWorldLen * i / steps;
+                while (cursor < k_LengthSamples - 1 && worldLen[cursor + 1] < target) cursor++;
+                float span = worldLen[cursor + 1] - worldLen[cursor];
+                float t = i == 0 ? 0f : i == steps ? 1f
+                    : (cursor + (span > 1e-6f ? Mathf.Clamp01((target - worldLen[cursor]) / span) : 0f)) / k_LengthSamples;
                 samples.Add(new SplineSample
                 {
                     position = EvaluateBezier(p0, p1, p2, p3, t),
@@ -639,56 +670,38 @@ public class Greypipe : GreyPrimitive
         return samples;
     }
 
-    int ComputeSegmentSubdivisions(Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, float density)
-    {
-        // Two-stage subdivision, computed per-segment so curvature only adds rings where the
-        // bend actually is:
-        //   1. Base: length × density × length-multiplier (the "default length subdiv").
-        //   2. Curvature bonus: extra rings proportional to how much THIS segment bends.
-        //      curveRatio = (control-polygon length − chord length) / chord length.
-        //      A straight segment has curveRatio = 0 → no bonus.
-        //      A heavily curved bezier hits ratio ≈ 1 → roughly doubles the segment's rings.
-        float chordLen = Vector3.Distance(p0, p3);
-        float densityFactor = density > 0f ? density : 1f;
-        float lengthMultiplier = Mathf.Max(0.1f, _lengthSubdivMultiplier) * GetManagerLengthMultiplier();
-
-        int baseSubdivs = Mathf.Max(2, Mathf.CeilToInt(chordLen * densityFactor * lengthMultiplier));
-
-        float polyLen   = Vector3.Distance(p0, p1) + Vector3.Distance(p1, p2) + Vector3.Distance(p2, p3);
-        float curveRatio = chordLen > 0.001f ? (polyLen - chordLen) / chordLen : 0f;
-        int   curveBonus = Mathf.CeilToInt(baseSubdivs * Mathf.Clamp(curveRatio, 0f, 3f));
-
-        return baseSubdivs + curveBonus;
-    }
-
     /// <summary>
-    /// Auto-derives the cross-section side count from base girth, scaled by the arc so a partial
-    /// sweep keeps the same edge length instead of the same side count.
-    /// Reference points (full 360° arc, all multipliers = 1):
-    ///   girth 0.3 → 4 sides
-    ///   girth 1.0 → 8 sides
-    ///   girth 5.0 → 12 sides
-    /// Above 5, sides grow gently by +2 per girth doubling.
+    /// Sides around the cross-section: one per world unit of its circumference at density 1 (times the
+    /// girth multiplier), and never fewer than <see cref="RoundnessSides"/> asks for. The circumference
+    /// uses the mean girth over the vertices and the object's mean scale, over the arc the pipe covers.
     /// </summary>
     int ComputeCircleSegments(float density)
     {
-        float g = Mathf.Max(0.001f, _baseGirth);
-        float baseSides;
-        if (g <= 0.3f)
-            baseSides = 4f;
-        else if (g <= 1f)
-            baseSides = Mathf.Lerp(4f, 8f, (g - 0.3f) / 0.7f);
-        else if (g <= 5f)
-            baseSides = Mathf.Lerp(8f, 12f, (g - 1f) / 4f);
-        else
-            baseSides = 12f + 2f * Mathf.Log(g / 5f, 2f);
+        float girthSum = 0f;
+        for (int i = 0; i < _vertices.Count; i++) girthSum += Mathf.Max(0.001f, _vertices[i].girthMultiplier);
+        Vector3 scale = transform.lossyScale;
+        float meanScale = (Mathf.Abs(scale.x) + Mathf.Abs(scale.y) + Mathf.Abs(scale.z)) / 3f;
+        float worldGirth = Mathf.Max(0.001f, _baseGirth) * (girthSum / _vertices.Count) * meanScale;
 
-        float densityFactor = density > 0f ? density : 1f;
+        float arcFraction = EffectiveArcDegrees / 360f;
         float girthMultiplier = Mathf.Max(0.1f, _girthSubdivMultiplier) * GetManagerGirthMultiplier();
-        float arc = EffectiveArcDegrees;
+        int bySurface = Segments(2f * Mathf.PI * worldGirth * arcFraction, density * girthMultiplier);
+        int byRoundness = Mathf.RoundToInt(RoundnessSides(worldGirth) * arcFraction * girthMultiplier);
         // A closed tube needs three sides to enclose anything; an open arc is fine as one strip.
-        int minSides = arc >= 360f ? 3 : 1;
-        return Mathf.Max(minSides, Mathf.RoundToInt(baseSides * densityFactor * girthMultiplier * (arc / 360f)));
+        int minSides = arcFraction >= 1f ? 3 : 1;
+        return Mathf.Max(minSides, bySurface, byRoundness);
+    }
+
+    /// <summary>
+    /// Sides a closed tube of this girth (world units) needs to look round, whatever the density:
+    /// 4 at 0.3, 8 at 1, 12 at 5, then 2 more per doubling.
+    /// </summary>
+    static float RoundnessSides(float girth)
+    {
+        if (girth <= 0.3f) return 4f;
+        if (girth <= 1f) return Mathf.Lerp(4f, 8f, (girth - 0.3f) / 0.7f);
+        if (girth <= 5f) return Mathf.Lerp(8f, 12f, (girth - 1f) / 4f);
+        return 12f + 2f * Mathf.Log(girth / 5f, 2f);
     }
 
     float GetManagerLengthMultiplier()

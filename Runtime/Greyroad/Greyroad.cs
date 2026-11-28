@@ -71,19 +71,18 @@ public class Greyroad : GreyPrimitive
     float _baseHeight = 2f;
 
     [SerializeField]
-    [Tooltip("Multiplier for ring density along the road's length. Higher = more rings.")]
+    [Tooltip("Multiplier for ring density along the road's length. At 1 a ring step is about as long as a " +
+             "box cell at the same density, in world units. Bends add rings whatever the density.")]
     float _lengthSubdivMultiplier = 1f;
 
     [SerializeField]
-    [Tooltip("Multiplier for subdivisions along the top/bottom edges of the road's cross-section. " +
-             "Cut count is auto-derived from width and vertex density; this multiplier tweaks it.")]
+    [Tooltip("Multiplier for subdivisions across the top/bottom faces. At 1 a cell is about as wide as a " +
+             "box cell at the same density, measured on the road's mean width in world units.")]
     float _widthSubdivMultiplier = 1f;
 
     [SerializeField]
-    [Tooltip("Multiplier for subdivisions along the left/right side edges of the cross-section. " +
-             "At the default height of 2 this typically produces no cuts; raise the multiplier or " +
-             "the road's height (or the manager's density) to add subdivisions on the sides. " +
-             "A ledge's sides are subdivided as densely as a top face of the same size.")]
+    [Tooltip("Multiplier for subdivisions across the left/right side faces. At 1 a cell is about as tall " +
+             "as a box cell at the same density, measured on the road's mean height in world units.")]
     float _sideSubdivMultiplier = 1f;
 
     [SerializeField]
@@ -1111,13 +1110,11 @@ public class Greyroad : GreyPrimitive
         if (ringCount < 2) { mesh.Clear(); return; }
         if (IsLedge) SyncLedgeVertices(frames);
 
-        int widthSubs = ComputeWidthSubdivisions(density);
-        int sideSubs  = ComputeSideSubdivisions(density);
+        ComputeCrossCells(density, frames, out int widthCells, out int sideCells);
 
-        // Per-edge vert counts (cross-section samples along each face edge).
-        // Top/Bottom edges → widthSubs + 1 verts; Left/Right side edges → sideSubs + 1 verts.
-        int wN = widthSubs + 1;
-        int sN = sideSubs  + 1;
+        // Vertices across the top / bottom faces and across the side faces.
+        int wN = widthCells + 1;
+        int sN = sideCells  + 1;
 
         // Accumulators
         var verts = new List<Vector3>(ringCount * 8);
@@ -1210,8 +1207,13 @@ public class Greyroad : GreyPrimitive
         // Legitimate filter: a road without a path (a ledge whose source has none) has no solid.
         if (whole.Length < 2) return;
         // Vertices across the top / bottom faces and across the side faces, as in the render mesh.
-        int wN = draft ? 2 : Mathf.Max(2, ComputeWidthSubdivisions(density) + 1);
-        int sN = draft ? 2 : Mathf.Max(2, ComputeSideSubdivisions(density) + 1);
+        int wN = 2, sN = 2;
+        if (!draft)
+        {
+            ComputeCrossCells(density, whole, out int widthCells, out int sideCells);
+            wN = widthCells + 1;
+            sN = sideCells + 1;
+        }
 
         var pieces = new List<Piece>(HasGaps ? _gaps.Count + 1 : 1);
         CollectPieces(whole, density, pieces, draft, ringSpacing);
@@ -1467,17 +1469,13 @@ public class Greyroad : GreyPrimitive
     /// <summary>Local-space vector of a corner offset given along a ring's right, up and path direction.</summary>
     static Vector3 SectionOffset(in RingFrame f, Vector3 offset) => f.right * offset.x + f.up * offset.y + f.tangent * offset.z;
 
-    /// <summary>Ring frames of this road's own spline between two path parameters, in local space.</summary>
     /// <summary>
     /// Ring frames of this road's own spline between two path parameters, in local space. A draft keeps
     /// only the rings the bends need; a <paramref name="ringSpacing"/> (world units) spaces them evenly.
     /// </summary>
     RingFrame[] BuildFrames(float density, float from, float to, bool draft = false, float ringSpacing = 0f)
     {
-        Vector3 scale = transform.lossyScale;
-        float worldPerLocal = Mathf.Max(Mathf.Abs(scale.x), Mathf.Abs(scale.y), Mathf.Abs(scale.z));
-        float localSpacing = ringSpacing > 0f && worldPerLocal > 1e-6f ? ringSpacing / worldPerLocal : 0f;
-        var samples = SampleSpline(density, from, to, draft, localSpacing);
+        var samples = SampleSpline(density, from, to, draft, ringSpacing);
         var frames = new RingFrame[samples.Count];
         Vector3 refUp = transform.InverseTransformDirection(Vector3.up).normalized;
         ComputeRingFrames(samples, frames, refUp);
@@ -1781,6 +1779,8 @@ public class Greyroad : GreyPrimitive
     /// Samples the spline between two path parameters (segment index + fraction of that segment's
     /// length). The interior rings are the ones the whole road gets, so a partial range lines up
     /// with the full road; exact samples are added at <paramref name="from"/> and <paramref name="to"/>.
+    /// A segment gets one ring step per world unit of its length at density 1 (times the length
+    /// multiplier), and one per 5 degrees it turns at least; a density of 0 leaves only those.
     /// </summary>
     List<SplineSample> SampleSpline(float density, float from, float to, bool draft = false, float ringSpacing = 0f)
     {
@@ -1820,9 +1820,12 @@ public class Greyroad : GreyPrimitive
         var lutLen = new float[segCount * lutPerSeg + 1];
         var lutG   = new float[segCount * lutPerSeg + 1];
         var vertexLen = new float[vertCount];
+        // Cumulative distance to each control point in world units: what the ring count is measured on.
+        var vertexWorldLen = new float[vertCount];
+        Matrix4x4 toWorld = transform.localToWorldMatrix;
 
         int w = 0;
-        float accum = 0f;
+        float accum = 0f, accumWorld = 0f;
         Vector3 prev = ctrl0[0];
         for (int seg = 0; seg < segCount; seg++)
         {
@@ -1831,13 +1834,18 @@ public class Greyroad : GreyPrimitive
             {
                 float t = k / (float)lutPerSeg;
                 Vector3 pos = EvaluateBezier(ctrl0[seg], ctrl1[seg], ctrl2[seg], ctrl3[seg], t);
-                if (w > 0) accum += Vector3.Distance(prev, pos);
+                if (w > 0)
+                {
+                    accum += Vector3.Distance(prev, pos);
+                    accumWorld += toWorld.MultiplyVector(pos - prev).magnitude;
+                }
                 lutLen[w] = accum;
                 lutG[w]   = seg + t;
                 prev = pos;
                 w++;
             }
             vertexLen[seg + 1] = accum;
+            vertexWorldLen[seg + 1] = accumWorld;
         }
         int lutN = w;
         float totalLen = lutLen[lutN - 1];
@@ -1870,7 +1878,6 @@ public class Greyroad : GreyPrimitive
         ComputeMonotoneTangents(bankVals,   vertexLen, bankTan,   smoothing);
 
         float lengthMultiplier = Mathf.Max(0.1f, _lengthSubdivMultiplier) * GetManagerLengthMultiplier();
-        float densityFactor = density > 0f ? density : 1f;
         int cursor = 0;
         int firstSeg = Mathf.Clamp(Mathf.FloorToInt(from), 0, segCount - 1);
         int lastSeg = Mathf.Clamp(Mathf.CeilToInt(to) - 1, firstSeg, segCount - 1);
@@ -1881,11 +1888,12 @@ public class Greyroad : GreyPrimitive
             Vector3 a = ctrl1[seg] - ctrl0[seg], b = ctrl2[seg] - ctrl1[seg], c = ctrl3[seg] - ctrl2[seg];
             float turning = Vector3.Angle(a, b) + Vector3.Angle(b, c);
             turning += Mathf.Abs(bankVals[seg + 1] - bankVals[seg]);
-            // A draft keeps only the rings the bends need. A ring spacing (local units) spaces the rings
+            float segWorldLen = vertexWorldLen[seg + 1] - vertexWorldLen[seg];
+            // A draft keeps only the rings the bends need. A ring spacing (world units) spaces the rings
             // evenly, with one per 10 degrees of turning at least.
             int steps = draft ? Mathf.Clamp(Mathf.CeilToInt(turning / 10f), 2, 4096)
-                : ringSpacing > 0f ? Mathf.Clamp(Mathf.CeilToInt(Mathf.Max(segLen / ringSpacing, turning / 10f)), 1, 4096)
-                : Mathf.Clamp(Mathf.CeilToInt(Mathf.Max(segLen * densityFactor * lengthMultiplier, turning / 5f)), 2, 4096);
+                : ringSpacing > 0f ? Mathf.Clamp(Mathf.CeilToInt(Mathf.Max(segWorldLen / ringSpacing, turning / 10f)), 1, 4096)
+                : Mathf.Clamp(Mathf.Max(Segments(segWorldLen, density * lengthMultiplier), Mathf.CeilToInt(turning / 5f)), 1, 4096);
             float uFrom = seg == firstSeg ? Mathf.Clamp01(from - seg) : 0f;
             float uTo = seg == lastSeg ? Mathf.Clamp01(to - seg) : 1f;
             // Range ends first and last; between them only the whole road's own ring positions.
@@ -1916,29 +1924,28 @@ public class Greyroad : GreyPrimitive
         return samples;
     }
 
-    /// <summary>Cross-section cut count along the top/bottom edges. ~20% more sensitive than
-    /// raw width × density so slightly narrower roads still pick up a subdivision or two.</summary>
-    int ComputeWidthSubdivisions(float density)
-    {
-        float densityFactor = density > 0f ? density : 0f;  // 0 manager density → no cuts
-        float mul = Mathf.Max(0f, _widthSubdivMultiplier) * GetManagerWidthMultiplier();
-        return Mathf.Max(0, Mathf.RoundToInt(_baseWidth * densityFactor * mul * 1.2f) - 1);
-    }
-
     /// <summary>
-    /// Cross-section cut count along the left/right side edges. A normal road's sides are thin and
-    /// mostly stay uncut; a ledge's sides are its main faces and are cut like a top face of the same size.
+    /// Cell counts across the top / bottom faces and across the side faces. A face gets one cell per world
+    /// unit at density 1 (times its multiplier), measured on the mean world length of its cross-section
+    /// edges over <paramref name="frames"/>: per-vertex width and height, corner offsets and the object's
+    /// scale all count. A density of 0 leaves the faces undivided.
     /// </summary>
-    int ComputeSideSubdivisions(float density)
+    void ComputeCrossCells(float density, RingFrame[] frames, out int widthCells, out int sideCells)
     {
-        float densityFactor = density > 0f ? density : 0f;
-        float mul = Mathf.Max(0f, _sideSubdivMultiplier) * GetManagerSideMultiplier();
-        if (IsLedge) return Mathf.Max(0, Mathf.RoundToInt(_baseHeight * densityFactor * mul * 1.2f) - 1);
-        // Side cuts derive from height — at default height=2 and density=1 with mul=1 this
-        // produces round(2)-1 = 1 cut, then we clamp at 0 to honor the spec "usually no subdivision".
-        // Subtracting another 1 puts the default at zero cuts; raising height or multipliers re-enables.
-        int cuts = Mathf.RoundToInt(_baseHeight * densityFactor * mul) - 2;
-        return Mathf.Max(0, cuts);
+        Matrix4x4 toWorld = transform.localToWorldMatrix;
+        float width = 0f, height = 0f;
+        for (int i = 0; i < frames.Length; i++)
+        {
+            RingCorners(frames[i], out Vector3 leftBottom, out Vector3 rightBottom, out Vector3 leftTop, out Vector3 rightTop);
+            width += toWorld.MultiplyVector(rightTop - leftTop).magnitude + toWorld.MultiplyVector(rightBottom - leftBottom).magnitude;
+            height += toWorld.MultiplyVector(leftTop - leftBottom).magnitude + toWorld.MultiplyVector(rightTop - rightBottom).magnitude;
+        }
+        // Two edges of each kind per ring.
+        float perEdge = 0.5f / frames.Length;
+        float widthMultiplier = Mathf.Max(0f, _widthSubdivMultiplier) * GetManagerWidthMultiplier();
+        float sideMultiplier = Mathf.Max(0f, _sideSubdivMultiplier) * GetManagerSideMultiplier();
+        widthCells = Segments(width * perEdge, density * widthMultiplier);
+        sideCells = Segments(height * perEdge, density * sideMultiplier);
     }
 
     float GetManagerLengthMultiplier()

@@ -306,6 +306,13 @@ public abstract class GreyPrimitive : MonoBehaviour
         return density * multiplier;
     }
 
+    /// <summary>
+    /// Cells along a surface of <paramref name="worldLength"/> (world units): one per unit at density 1,
+    /// one cell at least. A density of 0 leaves the surface undivided.
+    /// </summary>
+    protected static int Segments(float worldLength, float density) =>
+        density > 0f ? Mathf.Max(1, Mathf.RoundToInt(worldLength * density)) : 1;
+
     // ─── Planar UV ───────────────────────────────────────────────
 
     /// <summary>
