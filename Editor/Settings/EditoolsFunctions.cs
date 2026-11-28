@@ -45,6 +45,7 @@ static class EditoolsFunctions
 		DistanceSelect.Sync();
 		ChangeOrientationOverlay.Sync();
 		QuickAccess.Sync();
+		QuickPlay.Sync();
 	}
 
 	// ─── Gate plumbing ───────────────────────────────────────────
@@ -487,6 +488,17 @@ static class EditoolsFunctions
 			Activate = rect => UnityEditor.PopupWindow.Show(rect, new FbxExportPopup()),
 			DrawSettings = DrawFbxExportSettings,
 		}, s => s.fbxExportEnabled, (s, v) => s.fbxExportEnabled = v));
+
+		list.Add(Gate(new EditoolsFunction
+		{
+			Id = "quick-play", Name = "Quick Play", Category = EditoolsCategory.EditorTools,
+			Tooltip = "While on, entering Play mode skips the script domain reload, so Play starts faster. Static state " +
+				"from the previous Play session is not reset; turn it off for one Play to get a full reload.",
+			OverlayKind = EditoolsOverlayKind.Toggle,
+			Icon = () => EditoolsIcons.Builtin("d_PlayButton"),
+			GetActive = () => QuickPlay.Active,
+			SetActive = v => QuickPlay.Active = v,
+		}, s => s.quickPlayEnabled, (s, v) => s.quickPlayEnabled = v, QuickPlay.Sync));
 
 		// Default toolbar buttons for functions that declared none: a state toggle or an action button.
 		foreach (var f in list)

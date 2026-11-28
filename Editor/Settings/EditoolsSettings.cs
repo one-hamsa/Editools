@@ -95,6 +95,10 @@ sealed class EditoolsSettings : ScriptableSingleton<EditoolsSettings>
 	public bool sdfGeneratorEnabled = true;
 	[Tooltip("FBX Export: bakes the selected renderers (current pose, world space) to one binary FBX file.")]
 	public bool fbxExportEnabled = true;
+	[Tooltip("Quick Play: toolbar toggle that makes entering Play mode skip the script domain reload.")]
+	public bool quickPlayEnabled = true;
+	[Tooltip("Whether Quick Play is currently on (its toolbar button / menu row). While on, static state from the previous Play session is not reset.")]
+	public bool quickPlayActive;
 
 	[Tooltip("Functions shown as their own button in the Scene View toolbar overlay, by function id.")]
 	public List<string> overlayFunctionIds = new List<string>
