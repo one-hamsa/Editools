@@ -107,21 +107,23 @@ public class GreyPrimitiveEditor : Editor
             GUIUtility.ExitGUI();
         }
 
-        if (targets.Length == 1 && prim is Greyroad road && (road.IsLedge || road.IsBranch))
-            DrawRoadLinkRow(road);
+        if (targets.Length == 1 && prim is Greyroad road)
+        {
+            if (road.IsLedge) DrawRoadLinkRow("Ledge of " + road.LedgeSource.name, () => GPEdit.UnlinkLedge(road));
+            if (road.IsBranch) DrawRoadLinkRow("Start on " + road.BranchSource.name, () => GPEdit.UnlinkBranch(road, false));
+            if (road.IsEndBranch) DrawRoadLinkRow("End on " + road.AnchorSource(true).name, () => GPEdit.UnlinkBranch(road, true));
+        }
     }
 
-    static void DrawRoadLinkRow(Greyroad road)
+    static void DrawRoadLinkRow(string text, System.Action unlink)
     {
         EditorGUILayout.Space();
         using (new EditorGUILayout.HorizontalScope(EditorStyles.helpBox))
         {
-            string text = road.IsLedge ? "Ledge of " + road.LedgeSource.name : "Branch of " + road.BranchSource.name;
             EditorGUILayout.LabelField(text, EditorStyles.miniLabel);
             if (GUILayout.Button(s_unlinkRoadLabel, GUILayout.Width(70f)))
             {
-                if (road.IsLedge) GPEdit.UnlinkLedge(road);
-                else GPEdit.UnlinkBranch(road);
+                unlink();
                 GUIUtility.ExitGUI();
             }
         }

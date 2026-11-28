@@ -55,6 +55,13 @@ static partial class GPEdit
             active = s_ldTarget;
             HandleLedgeDrag(e, sv);
         }
+        else if (s_gapActive)
+        {
+            active = s_gapRoad;
+            HandleRoadGapDrag(e, sv);
+        }
+        // While Link waits for a road click, no control takes the cursor; every target is drawn below.
+        else if (LinkPickActive) HandleRoadLinkPick(e, sv);
         else
         {
             float best = float.MaxValue;
@@ -99,6 +106,7 @@ static partial class GPEdit
                     {
                         road.GetPathFramesWorld(s_ldSourceFrames);
                         DrawRoadEdgeHints(s_ldSourceFrames);
+                        DrawRoadGaps(road, s_ldSourceFrames);
                     }
                 }
             }
@@ -126,6 +134,11 @@ static partial class GPEdit
             return float.MaxValue;
         }
         if (primitive is Greyroad ledge && ledge.IsLedge) return LedgeHoverScore(ledge, mouse);
+        if (primitive is Greyroad gapRoad && gapRoad.GapCount > 0)
+        {
+            gapRoad.GetPathFramesWorld(s_gapFrames);
+            if (HitGapHandle(gapRoad, s_gapFrames, mouse, out _, out float gapDistance) >= 0) return gapDistance;
+        }
         var spline = ProbeSpline(primitive);
         if (spline == null) return float.MaxValue;
         int vertex = HitSplineVertex(spline, mouse);

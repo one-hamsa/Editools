@@ -82,8 +82,11 @@ static partial class GPEdit
             return;
         }
         s_roadAdapter.Set(road);
+        // Gap handles come first; a press on one belongs to the gap (GPEditGap.cs).
+        if (OnRoadGapHandles(sv, e, road, out int hoverGap, out bool hoverGapEnd)) return;
         OnSplineSceneGUI(sv, e, s_roadAdapter);
         OnRoadEdgeSceneGUI(sv, e, road);
+        if (e.type == EventType.Repaint && road.GapCount > 0) DrawRoadGaps(road, s_gapFrames, hoverGap, hoverGapEnd);
     }
 
     static void OnSplineSceneGUI(SceneView sv, Event e, GPSpline sp)
@@ -206,9 +209,9 @@ static partial class GPEdit
 
         if (vertex >= 0 && sp.IsAnchoredVertex(vertex))
         {
-            // A branch road's first vertex only slides along its source road.
+            // A linked first or last vertex only slides along its source road.
             if (e.button != 0) return;
-            StartBranchAnchorSlide(sp, e.mousePosition);
+            StartBranchAnchorSlide(sp, vertex, e.mousePosition);
         }
         else if (vertex >= 0)
         {
@@ -253,6 +256,12 @@ static partial class GPEdit
                 BeginPrimitiveClick(sv, e, (GreyPrimitive)sp.Obj, ClickAction.InsertVertex, seg, t, sp.Count);
                 return;
             }
+        }
+        else if (e.button == 2 && sp.Obj is Greyroad gapRoad && HitSplineSegment(sp, e.mousePosition, out _, out _))
+        {
+            // On a road an MMB drag along the spline hides that stretch; a click shows a hidden one again (GPEditGap.cs).
+            StartRoadGap(gapRoad, e);
+            return;
         }
         else return;
 
@@ -1039,7 +1048,7 @@ static partial class GPEdit
         int hovered = hoverVertex >= 0 ? hoverVertex : hoverBezier >= 0 ? hoverBezier : hoverBank;
         // A branch start slides along its source road; it shows only the Ctrl sideways arrow.
         if (hoverVertex >= 0 && sp.IsAnchoredVertex(hoverVertex) && Event.current.control)
-            DrawBranchOffsetArrow((Greyroad)sp.Obj);
+            DrawBranchOffsetArrow((Greyroad)sp.Obj, hoverVertex != 0);
         if (hovered >= 0 && !(hoverVertex >= 0 && sp.IsAnchoredVertex(hoverVertex)))
         {
             Vector3 point = hoverVertex >= 0 ? sp.GetWorldVertexPos(hovered)
@@ -1228,7 +1237,7 @@ sealed class GPSplineRoad : GPSpline
         foreach (var branch in roads) Undo.RegisterCompleteObjectUndo(branch, name);
     }
 
-    public override bool IsAnchoredVertex(int i) => i == 0 && _r.IsBranch;
+    public override bool IsAnchoredVertex(int i) => (i == 0 && _r.IsBranch) || (i == _r.Vertices.Count - 1 && _r.IsEndBranch);
 
     public override void InsertVertex(int seg, float t) => _r.InsertVertex(seg, t);
     public override void ExtendFromEdge(int i, Vector3 localPos) => _r.ExtendFromEdge(i, localPos);

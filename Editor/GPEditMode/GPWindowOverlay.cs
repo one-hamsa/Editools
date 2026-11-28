@@ -37,6 +37,14 @@ class GPWindowOverlay : Overlay
         "Create a ledge along the whole right edge of this road. RMB-drag along an edge in Edit Mode for a partial one.");
     static readonly GUIContent k_UnlinkLedge = new GUIContent("Unlink",
         "Turn this ledge into a normal road on its current path. It stops following the source road.");
+    static readonly GUIContent k_LinkEnd = new GUIContent("Link",
+        "Link the selected first or last vertex (Edit Mode) to another road: click Link, then click that road. " +
+        "The vertex moves to the nearest point on the road's top and follows it.");
+    static readonly GUIContent k_CancelLink = new GUIContent("Cancel", "Stop picking a road to link to (Esc).");
+    static readonly GUIContent k_UnlinkStart = new GUIContent("Unlink Start",
+        "Free the first vertex from the road it is linked to. The road keeps its shape.");
+    static readonly GUIContent k_UnlinkEnd = new GUIContent("Unlink End",
+        "Free the last vertex from the road it is linked to. The road keeps its shape.");
     static readonly GUIContent k_Boolean = new GUIContent("Operator",
         "Grey object to subtract from this one: a primitive, a linked group or a Boolean Result. Creates a " +
         "Boolean Result that holds both inputs. An Operator already used by another Boolean stays in place and is shared.");
@@ -235,6 +243,7 @@ class GPWindowOverlay : Overlay
                 // A ledge hides and shows faces with MMB on its face handles.
                 if (!road.IsLedge) DrawRoadFaces(road);
                 DrawLedgeFunctions(road);
+                if (!road.IsLedge) DrawRoadLinkFunctions(road);
                 break;
         }
     }
@@ -283,6 +292,38 @@ class GPWindowOverlay : Overlay
             if (GUILayout.Button(k_LedgeRight))
             {
                 GPEdit.CreateFullLedge(road, 1);
+                GUIUtility.ExitGUI();
+            }
+        }
+    }
+
+    /// <summary>Link a selected end vertex to another road; unlink linked ends.</summary>
+    static void DrawRoadLinkFunctions(Greyroad road)
+    {
+        EditorGUILayout.LabelField("Link", EditorStyles.miniBoldLabel);
+        if (GPEdit.LinkPickActive)
+        {
+            EditorGUILayout.LabelField("Click the road to link to", EditorStyles.wordWrappedMiniLabel);
+            if (GUILayout.Button(k_CancelLink)) GPEdit.CancelRoadLink();
+            return;
+        }
+
+        bool atEnd = false;
+        bool linkable = GPEdit.Enabled && GPEdit.GetLinkableRoadEnd(road, out atEnd);
+        using (new EditorGUI.DisabledScope(!linkable))
+            if (GUILayout.Button(k_LinkEnd)) GPEdit.BeginRoadLink(road, atEnd);
+
+        if (!road.IsBranch && !road.IsEndBranch) return;
+        using (new EditorGUILayout.HorizontalScope())
+        {
+            if (road.IsBranch && GUILayout.Button(k_UnlinkStart))
+            {
+                GPEdit.UnlinkBranch(road, false);
+                GUIUtility.ExitGUI();
+            }
+            if (road.IsEndBranch && GUILayout.Button(k_UnlinkEnd))
+            {
+                GPEdit.UnlinkBranch(road, true);
                 GUIUtility.ExitGUI();
             }
         }

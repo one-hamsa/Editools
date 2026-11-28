@@ -42,7 +42,8 @@ static partial class GPEdit
         ("Ctrl", "alternative coordinates"),
         ("Shift", "axis lock"),
         ("LMB + Alt", "reshape spline from endpoint"),
-        ("MMB", "click to delete vertex / reset handle"),
+        ("MMB", "click to delete vertex / reset handle / drag along spline to cut a gap / click a gap or its handle to fill it"),
+        ("LMB on gap handle", "slide that end of the gap along the road"),
         ("RMB", "drag endpoint to extend / drag inner vertex to chamfer / click spline to insert / drag spline to branch a road"),
         ("RMB on edge", "drag along the edge to create a ledge"),
         ("LMB on branch start", "slide it along the source road / Ctrl = toward its edges"),
@@ -51,11 +52,13 @@ static partial class GPEdit
 
     static readonly (string input, string output)[] k_LedgeHints =
     {
-        ("LMB", "click a face to select / drag a face to resize / drag an end along the road"),
+        ("LMB", "click a face or edge to select / drag a face to resize / drag an edge to move it / drag an end along the road"),
         ("Ctrl + LMB click", "add to / remove from the selection (drag a selected one to edit all)"),
         ("Ctrl + LMB on top / bottom", "tilt the ledge around the opposite face"),
+        ("Ctrl / Shift on edge drag", "alternative coordinates / axis lock"),
         ("MMB", "click a face or end to hide / show"),
-        ("RMB", "click the top line to split the ledge"),
+        ("RMB", "drag a face or end to extrude a new ledge / click the top line or a long edge to split the ledge"),
+        ("Alt while dragging an edge", "symmetrical: opposite edge follows"),
     };
 
     static partial void DrawTooltip(SceneView sv, GreyPrimitive gp)

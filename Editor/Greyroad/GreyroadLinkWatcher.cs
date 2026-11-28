@@ -77,7 +77,7 @@ static class GreyroadLinkWatcher
             t.GetComponentsInChildren(true, roads);
             foreach (var road in roads)
             {
-                if (road.IsLedge || road.IsBranch) Add(road, dependents, added);
+                if (road.IsLedge || road.IsBranch || road.IsEndBranch) Add(road, dependents, added);
                 road.GetLedges(linked);
                 foreach (var ledge in linked) Add(ledge, dependents, added);
                 road.GetBranches(linked);

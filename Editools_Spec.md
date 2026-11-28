@@ -38,7 +38,8 @@ with screenshot capture, and a set of scene editing accelerators.
 - `Editor/GPEditMode/GPEditSpline.cs` — Greypipe/Greyroad spline editing (vertices, handles, banking, extend)
 - `Editor/GPEditMode/GPEditLedge.cs` — Greyroad ledges (create from an edge, end/face handles, split, unlink, folder)
 - `Editor/GPEditMode/GPEditSubSelection.cs` — sub-object selection (click-select, Ctrl add, press-to-drag threshold)
-- `Editor/GPEditMode/GPEditBranch.cs` — Greyroad branch roads (RMB drag out of a road's spline)
+- `Editor/GPEditMode/GPEditBranch.cs` — Greyroad branch roads (RMB drag out of a road's spline) and Link (anchor a road end onto another road)
+- `Editor/GPEditMode/GPEditGap.cs` — Greyroad gaps (MMB drag along a road's spline hides that stretch)
 - `Editor/GPEditMode/GPEditShared.cs` — shared hover math/colors (independent of QuickTransform)
 - `Editor/GPEditMode/GPEditTooltip.cs` — Scene View tooltip for the selected primitive type
 - `Editor/GPEditMode/GPWindowOverlay.cs` — floating Scene View panel + `duringSceneGui` hook lifecycle
@@ -185,6 +186,9 @@ Project window hooks are subscribed only while enabled (`Sync`).
 Hold W/E/R + drag anywhere in Scene View to move/rotate/scale without gizmo handles.
 Standard tool switching (tap W/E/R) still works normally — the hold-and-drag only
 activates after a configurable delay (`ModeKeyDelaySec = 0.1s`).
+When the tool before the key press was not Move, Rotate or Scale (View, Rect, Transform, Grey
+Primitive Edit Mode's `Tool.None`, a custom tool), releasing the key after a quick transform (a
+drag or a click) switches back to that tool. A tap without a click keeps Unity's tool switch.
 
 **Scope:** QuickTransform operates only on whole-object transforms — it has no Grey Primitive
 special-casing. Per-element editing of Grey Primitives (Greybox faces/edges, Greypipe/Greyroad
@@ -573,7 +577,8 @@ manager. The manager and primitive share the creation Undo step.
 - **Cast Shadows per type:** Editools Settings has a Cast Shadows default in each type's
   section (Greybox, Greypipe, Greyroad on; Greyquad off), read by `PlacePrimitive<T>`
   (`GreyPrimitiveSettings.DefaultShadowCasting<T>()`). Extrusions and splits use the Greybox
-  value; ledges and branch roads copy their source road's renderer
+  value; ledges and branch roads copy their source road's renderer (a new ledge keeps the
+  default material; a split ledge's new piece copies the ledge's)
 - Created via `GameObject > 3D Object > Greyquad` or **Ctrl+Q** (spawns at scene-view pivot and
   enters the SnapToSurface flow, like the other creation shortcuts)
 - No Grey Primitive Edit Mode sub-elements — whole-object transforms only
@@ -596,8 +601,8 @@ across selection changes for the editor session and resets on restart.
 `MMB` = remove/reset; `RMB` = add/create; `Alt` = special action.
 
 **Sub-object selection (`GPEditSubSelection.cs`).** Box faces and edges, pipe / road
-vertices with their Bezier and banking handles, and ledge faces are selectable. Ledge end
-handles and a branch road's anchored start are not.
+vertices with their Bezier and banking handles, and ledge faces and edges are selectable. Ledge end
+handles and a road's anchored (linked) first or last vertex are not.
 
 - **Click:** LMB click selects one element (replacing the selection). Ctrl + LMB click adds or
   removes an element of the same kind; a different kind is ignored. A plain LMB click on no
@@ -629,6 +634,7 @@ handles and a branch road's anchored start are not.
 | Bezier / banking MMB | All selected are reset |
 | Ledge face LMB drag | Every selected ledge face moves by the same distance (tilt and end drags stay single) |
 | Ledge face MMB | Every selected face gets the clicked face's new visibility |
+| Ledge edge LMB drag | Same Local / Global rule as box edges, across any number of ledges |
 
 Across all Grey Primitives, RMB/MMB click actions run only on release of the pressed button.
 This includes box edge splitting and face hide/show, road/pipe vertex insertion and deletion,
@@ -668,7 +674,9 @@ blended toward the neighbour each one approaches. A press without a 3 px drag ch
 RMB on a box face creates a linked extrusion; Alt+RMB creates an independent unlinked box.
 Extrusion follows the face's forward axis in the selected Local/Global frame, preserving all
 four base corners even on non-planar faces. Unlinked extrusions sit outside the linked/Boolean
-group. Alt retains Scene View navigation away from these specific special-action controls.
+group. After an unlinked extrusion only the new boxes are selected (the pressed face's box is
+active); the source and any other selected objects are deselected. Alt retains Scene View
+navigation away from these specific special-action controls.
 
 **Symmetry (Alt pressed during a drag).** Pressing Alt after a drag has started makes the drag
 also act on the opposite element; releasing Alt returns that element to its start state. Alt
@@ -733,10 +741,13 @@ rebuild; its spline controls are not offered.
 | Inset | How far the inner side sits inside the source edge (0 = flush); inner face drag only | 0 |
 | Rise | Top above the source edge (0 = level); top face drag only | 0 |
 | Tilt | Lean of the cross-section, degrees, +/-85 (0 = vertical, + = top away from the road); Ctrl + top / bottom face drag only | 0 |
+| Corner offsets | Offsets of the 8 cross-section corners (4 at each end) from the box shape, along the cross-section's right, up and path direction; rings between the ends blend them by length; edge drag only | none |
 | Faces | Visible faces | all |
 
 The cross-section stands vertical (world up) whatever the source road's banking; tilt leans it
-from there. Inset, Rise and Tilt have no fields; they are set by dragging.
+from there. Inset, Rise, Tilt and the corner offsets have no fields; they are set by dragging.
+Corner offsets are a Greyroad value, so an unlinked ledge keeps its shape; Edit Mode only offers
+them on ledges, and a road's own ledges follow its edges without them.
 
 - **Create:** both top edges of a selected normal road show a very faint green line in Edit Mode.
   The new ledge is selected after creation (drag or panel button).
@@ -749,8 +760,24 @@ from there. Inset, Rise and Tilt have no fields; they are set by dragging.
   bottom centre line, on the bottom handle around its top centre line (Tilt changes, and Inset
   and Rise move so that line stays put; mode chosen at the press); MMB on a face or end handle
   hides / shows that face. The panel has no face toggles for a ledge.
-- **Split:** RMB click on the ledge's top centre line cuts it there into two ledges with the
-  same size, offsets, tilt, faces and renderer settings. Both stay linked.
+- **Edges (selected ledge):** the ledge's 12 edges (4 along its length, 4 across and 4 up its two
+  ends) work like box edges: hover highlights the edge and shows its coordinates, LMB click
+  selects it (Ctrl adds / removes), LMB drag moves its two corners so the faces next to it slope.
+  Local = the normals of the two faces at the edge, Global = the cross-section axes (right, up,
+  along the path) across it, Ctrl = along the edge, Shift = axis lock, Alt pressed during the
+  drag = the partner edge follows (picked as for box edges). An edge along the length moves the
+  same at both ends; an edge at one end moves that end only. Face dots win over edges; edges win
+  over the top centre line.
+- **Split:** RMB click on the ledge's top centre line or on an edge along its length cuts it there
+  into two ledges with the same size, offsets, tilt, faces and renderer settings; both pieces keep
+  the cross-section the ledge had at the cut. Both stay linked.
+- **Extrude:** RMB-drag on a face or end handle makes a new ledge of the same source road (it
+  follows the road, not the ledge it came from), copying the ledge's faces, tilt and renderer
+  settings, and selects it. Top / bottom / side face: the new ledge covers the same stretch and
+  sits against that face, as thick as the drag along the face's normal (corner offsets are not
+  carried over, so it is a plain box against the unsloped face). End handle: the new ledge
+  continues along the road from that end to the cursor with the same cross-section (that end's
+  corner offsets). A press without a drag, or an end already at the end of the road, makes nothing.
 - **Unlink:** panel button, or the Inspector's "Ledge of <source>" row. The ledge becomes a normal road on its current path (pivot
   recentered) and leaves the folder. There is no relink.
 - **Hierarchy:** the source and its ledges are siblings in a component-less folder
@@ -782,8 +809,35 @@ pressed mid-drag) moves it sideways instead, along the source's cross-section at
 toward either edge (stored as an offset in source local units, kept when sliding; a blue arrow
 shows the axis while Ctrl is held). It has no other controls
 and is never mirrored or extended; everything else on the branch is a normal road. The
-Inspector shows "Branch of <source>" (or "Ledge of <source>") with an **Unlink** button that
-frees the road and keeps its shape. Deleting the source also frees the branch.
+Inspector shows "Start on <source>" / "End on <source>" (or "Ledge of <source>") with an
+**Unlink** button that frees that vertex and keeps the road's shape. Deleting the source also
+frees the branch.
+
+**Gaps (Greyroad).** In Edit Mode, MMB-drag along a road's spline (not a ledge) marks the dragged
+stretch; on release the road's mesh is hidden there. The spline, its vertices and everything
+outside the gap stay exactly as they were: each stretch between gaps is built from the same rings
+the whole road would use, and both sides of a gap always get a full cap (whatever the Start /
+End cap toggles say; those still apply to the road's real ends). A gap is stored as a path
+parameter range (`_gaps`, shifted with vertex inserts / deletes like ledge ranges); overlapping
+gaps merge. Gaps are drawn red over the path while the road is selected in Edit Mode, with a
+handle at the centre of each of the gap's two caps: LMB drag slides that end along the road
+(kept between the neighbouring gaps; one undo step; an arrow into the gap shows on hover), MMB
+click removes the gap. Gap handles win over the spline's controls. An MMB click on the spline
+inside a gap also removes it. Ledges and branch links still follow the whole path,
+across gaps. A press without a drag outside a gap changes nothing. MMB on a vertex or handle keeps
+its delete / reset meaning.
+
+**Link (Greyroad).** Either end of a road can be anchored like a branch start, and both ends at
+once (a road between two roads, or a loop back onto one road). In Edit Mode, select a road's
+first or last vertex alone (LMB click), press **Link** in the Grey Primitive panel, then LMB-click
+another road: the vertex moves to the point of that road's top nearest to it (kept between its
+edges, so it can sit off-centre as a sideways offset) and stays anchored there exactly as a
+branch start does. While picking, the vertex and a dotted line to the target point are drawn
+green; Esc, the panel's **Cancel**, or a click on anything that is not a valid road cancels.
+Ledges, the road itself and roads already linked to it are not valid targets. The panel shows
+**Unlink Start** / **Unlink End** for linked ends. Data: `_endBranchSource` / `_endBranchParam` /
+`_endBranchOffset` beside the start's branch fields; both ends share the source's `_branches`
+reverse index.
 
 In Edit Mode, selecting a seam-linked greybox expands the selection to its entire connected
 group. Entering Edit Mode also expands the current selection. Outside Edit Mode, selection

@@ -13,7 +13,11 @@ using UnityEngine;
 ///
 /// A road can be a ledge: it follows one edge of a source road over a range of the source's
 /// length and is rebuilt whenever the source is (see the Ledge link section). A road can also
-/// be a branch: its first vertex stays on another road's spline (see the Branch anchor section).
+/// be a branch: its first vertex, its last vertex, or both, stay on other roads' splines (see the
+/// Branch anchor section).
+/// Gaps hide the mesh over stretches of the path, with a cap on each side (see Gaps).
+/// The cross-section's corners can be offset from the box shape at both ends (see Corner offsets);
+/// Edit Mode sets them by dragging a ledge's edges.
 /// </summary>
 public class Greyroad : GreyPrimitive
 {
@@ -119,10 +123,28 @@ public class Greyroad : GreyPrimitive
     float _uvVMultiplier = 1f;
 
     [SerializeField]
+    [Tooltip("Added to the U texture coordinate after the U multiplier: slides the texture across " +
+             "the road's width. 1 = one texture repeat.")]
+    float _uvUOffset;
+
+    [SerializeField]
+    [Tooltip("Added to the V texture coordinate after the V multiplier: slides the texture along " +
+             "the road. 1 = one texture repeat.")]
+    float _uvVOffset;
+
+    [SerializeField]
     [Tooltip("6 flags controlling which faces are included in the mesh. " +
              "Toggled in the Grey Primitive panel; a ledge's by MMB on its face handles. " +
              "Indices: 0=Top, 1=Bottom, 2=LeftSide, 3=RightSide, 4=StartCap, 5=EndCap.")]
     bool[] _activeFaces = DefaultActiveFaces();
+
+    [SerializeField]
+    [HideInInspector]
+    [Tooltip("Offsets of the cross-section's corners from the box shape, at the start and end of the road, in " +
+             "local units along the cross-section's right, up and path direction; rings between the ends blend " +
+             "them by length. Index bits: 1 = right side, 2 = top, 4 = end. Set by dragging a ledge's edges. " +
+             "Empty = a plain box cross-section.")]
+    Vector3[] _cornerOffsets = Array.Empty<Vector3>();
 
     // ─── Ledge link ─────────────────────────────────────────────
 
@@ -192,9 +214,37 @@ public class Greyroad : GreyPrimitive
 
     [SerializeField]
     [HideInInspector]
-    [Tooltip("Reverse index: roads that branch off this road. Their first vertex follows it whenever " +
-             "this road is rebuilt.")]
+    [Tooltip("Road the last vertex is linked to. While set, the last vertex is kept on that road's spline " +
+             "at the end link position. Empty = a free end.")]
+    Greyroad _endBranchSource;
+
+    [SerializeField]
+    [HideInInspector]
+    [Tooltip("Where the last vertex sits along the end link source's spline, as segment index + " +
+             "fraction of that segment's length.")]
+    float _endBranchParam;
+
+    [SerializeField]
+    [HideInInspector]
+    [Tooltip("Sideways offset of the last vertex from the end link source's spline, along the source's " +
+             "cross-section, in source local units. Positive = toward the source's right edge.")]
+    float _endBranchOffset;
+
+    [SerializeField]
+    [HideInInspector]
+    [Tooltip("Reverse index: roads with a vertex linked to this road (first or last). Those vertices " +
+             "follow it whenever this road is rebuilt.")]
     List<Greyroad> _branches = new List<Greyroad>();
+
+    // ─── Gaps ───────────────────────────────────────────────────
+
+    [SerializeField]
+    [HideInInspector]
+    [Tooltip("Stretches of the road with no mesh, as path parameter ranges (x = start, y = end; segment " +
+             "index + fraction of that segment's length), sorted and not overlapping. Both sides of a gap " +
+             "get a cap; the spline is unchanged. Set by MMB-dragging along the spline in Edit Mode. " +
+             "A ledge has no gaps.")]
+    List<Vector2> _gaps = new List<Vector2>();
 
     // ─── Public accessors ───────────────────────────────────────
 
@@ -260,9 +310,104 @@ public class Greyroad : GreyPrimitive
         set { _uvVMultiplier = value; }
     }
 
+    public float UvUOffset
+    {
+        get => _uvUOffset;
+        set => _uvUOffset = value;
+    }
+
+    public float UvVOffset
+    {
+        get => _uvVOffset;
+        set => _uvVOffset = value;
+    }
+
     public bool[] ActiveFaces => _activeFaces;
 
     public int SegmentCount => _vertices != null ? Mathf.Max(0, _vertices.Count - 1) : 0;
+
+    // ─── Corner offsets ─────────────────────────────────────────
+
+    /// <summary>Cross-section corners that take an offset: four at the start, four at the end.</summary>
+    public const int CornerCount = 8;
+
+    bool HasCornerOffsets => _cornerOffsets != null && _cornerOffsets.Length == CornerCount;
+
+    /// <summary>
+    /// Offset of a cross-section corner from the box shape, in local units along the cross-section's
+    /// right, up and path direction. Corner bits: 1 = right side, 2 = top, 4 = end.
+    /// </summary>
+    public Vector3 GetCornerOffset(int corner) => HasCornerOffsets ? _cornerOffsets[corner] : Vector3.zero;
+
+    /// <summary>Sets a corner offset (see <see cref="GetCornerOffset"/>). Rebuild afterwards.</summary>
+    public void SetCornerOffset(int corner, Vector3 offset)
+    {
+        if (!HasCornerOffsets) _cornerOffsets = new Vector3[CornerCount];
+        _cornerOffsets[corner] = offset;
+    }
+
+    // ─── Gaps API ───────────────────────────────────────────────
+
+    /// <summary>Shortest gap, in path parameter units (segment index + length fraction).</summary>
+    public const float MinGapSpan = 0.001f;
+
+    bool HasGaps => !IsLedge && _gaps != null && _gaps.Count > 0;
+
+    public int GapCount => _gaps.Count;
+
+    /// <summary>A gap as a path parameter range: x = start, y = end.</summary>
+    public Vector2 GetGap(int index) => _gaps[index];
+
+    /// <summary>Hides the mesh between two path parameters; overlapping or touching gaps merge. Rebuild afterwards.</summary>
+    public void AddGap(float from, float to)
+    {
+        float max = SegmentCount;
+        float start = Mathf.Clamp(Mathf.Min(from, to), 0f, max);
+        float end = Mathf.Clamp(Mathf.Max(from, to), 0f, max);
+        if (end - start < MinGapSpan) return;
+        for (int i = _gaps.Count - 1; i >= 0; i--)
+        {
+            var gap = _gaps[i];
+            if (gap.y < start || gap.x > end) continue;
+            start = Mathf.Min(start, gap.x);
+            end = Mathf.Max(end, gap.y);
+            _gaps.RemoveAt(i);
+        }
+        int index = 0;
+        while (index < _gaps.Count && _gaps[index].x < start) index++;
+        _gaps.Insert(index, new Vector2(start, end));
+    }
+
+    /// <summary>Index of the gap that covers a path parameter, or -1.</summary>
+    public int GapIndexAt(float param)
+    {
+        for (int i = 0; i < _gaps.Count; i++)
+            if (param >= _gaps[i].x && param <= _gaps[i].y) return i;
+        return -1;
+    }
+
+    /// <summary>Shows the mesh of a gap again. Rebuild afterwards.</summary>
+    public void RemoveGap(int index) => _gaps.RemoveAt(index);
+
+    /// <summary>
+    /// Moves the start (or, with <paramref name="atEnd"/>, the end) of a gap to a path parameter,
+    /// kept between the neighbouring gaps and at least <see cref="MinGapSpan"/> long. Rebuild afterwards.
+    /// </summary>
+    public void SetGapEnd(int index, bool atEnd, float param)
+    {
+        var gap = _gaps[index];
+        if (atEnd)
+        {
+            float max = index + 1 < _gaps.Count ? _gaps[index + 1].x : SegmentCount;
+            gap.y = Mathf.Clamp(param, gap.x + MinGapSpan, max);
+        }
+        else
+        {
+            float min = index > 0 ? _gaps[index - 1].y : 0f;
+            gap.x = Mathf.Clamp(param, min, gap.y - MinGapSpan);
+        }
+        _gaps[index] = gap;
+    }
 
     // ─── Ledge link API ─────────────────────────────────────────
 
@@ -345,10 +490,13 @@ public class Greyroad : GreyPrimitive
     /// <summary>True while this road's first vertex is kept on another road's spline.</summary>
     public bool IsBranch => _branchSource != null && _branchSource != this;
 
+    /// <summary>True while this road's last vertex is kept on another road's spline.</summary>
+    public bool IsEndBranch => _endBranchSource != null && _endBranchSource != this;
+
     public Greyroad BranchSource => _branchSource;
 
     /// <summary>Moves the anchored first vertex along the source road. Rebuild afterwards.</summary>
-    public void SetBranchParam(float param) => _branchParam = Mathf.Clamp(param, 0f, _branchSource.SegmentCount);
+    public void SetBranchParam(float param) => SetAnchorParam(false, param);
 
     /// <summary>Sideways offset of the anchored first vertex from the source spline, in source local units (+ = right). Rebuild afterwards.</summary>
     public float BranchOffset
@@ -361,39 +509,90 @@ public class Greyroad : GreyPrimitive
     /// World position of the anchored first vertex and the source's sideways axis there, as the
     /// world vector of one source local unit. False when this is not a branch or the source has no path.
     /// </summary>
-    public bool GetBranchAnchorWorld(out Vector3 point, out Vector3 sideways)
+    public bool GetBranchAnchorWorld(out Vector3 point, out Vector3 sideways) => GetAnchorWorld(false, out point, out sideways);
+
+    /// <summary>Frees the first vertex. The road keeps its current shape and becomes a normal road.</summary>
+    public void UnlinkBranch() => UnlinkAnchor(false);
+
+    /// <summary>Anchors this road's first vertex to <paramref name="source"/>'s spline at a path parameter. Rebuild afterwards.</summary>
+    public void LinkAsBranch(Greyroad source, float param) => LinkAnchor(false, source, param, _branchOffset);
+
+    // The anchor API below takes atEnd: false = the first vertex (the branch start), true = the last vertex.
+
+    /// <summary>True while the first (<paramref name="atEnd"/> false) or last vertex is kept on another road's spline.</summary>
+    public bool IsAnchored(bool atEnd) => atEnd ? IsEndBranch : IsBranch;
+
+    public Greyroad AnchorSource(bool atEnd) => atEnd ? _endBranchSource : _branchSource;
+
+    /// <summary>Moves an anchored vertex along its source road. Rebuild afterwards.</summary>
+    public void SetAnchorParam(bool atEnd, float param)
+    {
+        if (atEnd) _endBranchParam = Mathf.Clamp(param, 0f, _endBranchSource.SegmentCount);
+        else _branchParam = Mathf.Clamp(param, 0f, _branchSource.SegmentCount);
+    }
+
+    /// <summary>Sideways offset of an anchored vertex from its source spline, in source local units (+ = right).</summary>
+    public float GetAnchorOffset(bool atEnd) => atEnd ? _endBranchOffset : _branchOffset;
+
+    /// <summary>Sets an anchored vertex's sideways offset (see <see cref="GetAnchorOffset"/>). Rebuild afterwards.</summary>
+    public void SetAnchorOffset(bool atEnd, float offset)
+    {
+        if (atEnd) _endBranchOffset = offset;
+        else _branchOffset = offset;
+    }
+
+    /// <summary>
+    /// World position of an anchored vertex and its source's sideways axis there, as the world
+    /// vector of one source local unit. False when that vertex is not anchored or the source has no path.
+    /// </summary>
+    public bool GetAnchorWorld(bool atEnd, out Vector3 point, out Vector3 sideways)
     {
         point = sideways = default;
-        if (!IsBranch || !_branchSource.GetPathFrameLocal(_branchParam, out Vector3 position, out _, out _, out Vector3 right))
+        var source = AnchorSource(atEnd);
+        float param = atEnd ? _endBranchParam : _branchParam;
+        if (!IsAnchored(atEnd) || !source.GetPathFrameLocal(param, out Vector3 position, out _, out _, out Vector3 right))
             return false;
-        Transform from = _branchSource.transform;
-        point = from.TransformPoint(position + right * _branchOffset);
+        Transform from = source.transform;
+        point = from.TransformPoint(position + right * GetAnchorOffset(atEnd));
         sideways = from.TransformVector(right);
         return true;
     }
 
-    /// <summary>Frees the first vertex. The road keeps its current shape and becomes a normal road.</summary>
-    public void UnlinkBranch()
+    /// <summary>Keeps the first or last vertex on <paramref name="source"/>'s spline at a path parameter and sideways offset. Rebuild afterwards.</summary>
+    public void LinkAnchor(bool atEnd, Greyroad source, float param, float offset)
     {
-        // Legitimate filter: the source may have been deleted already.
-        if (_branchSource != null) _branchSource._branches.Remove(this);
-        _branchSource = null;
-    }
-
-    /// <summary>Anchors this road's first vertex to <paramref name="source"/>'s spline at a path parameter. Rebuild afterwards.</summary>
-    public void LinkAsBranch(Greyroad source, float param)
-    {
-        _branchSource = source;
-        _branchParam = Mathf.Clamp(param, 0f, source.SegmentCount);
+        UnlinkAnchor(atEnd);
+        if (atEnd)
+        {
+            _endBranchSource = source;
+            _endBranchParam = Mathf.Clamp(param, 0f, source.SegmentCount);
+            _endBranchOffset = offset;
+        }
+        else
+        {
+            _branchSource = source;
+            _branchParam = Mathf.Clamp(param, 0f, source.SegmentCount);
+            _branchOffset = offset;
+        }
         source.AddBranch(this);
     }
 
-    /// <summary>The live roads that branch off this road.</summary>
+    /// <summary>Frees the first or last vertex. The road keeps its current shape.</summary>
+    public void UnlinkAnchor(bool atEnd)
+    {
+        var source = AnchorSource(atEnd);
+        if (atEnd) _endBranchSource = null;
+        else _branchSource = null;
+        // Legitimate filter: the source may have been deleted already, or still holds the other end.
+        if (source != null && source != AnchorSource(!atEnd)) source._branches.Remove(this);
+    }
+
+    /// <summary>The live roads with a vertex linked to this road (first or last).</summary>
     public void GetBranches(List<Greyroad> branches)
     {
         branches.Clear();
         foreach (var branch in _branches)
-            if (branch != null && branch._branchSource == this) branches.Add(branch);
+            if (branch != null && (branch._branchSource == this || branch._endBranchSource == this)) branches.Add(branch);
     }
 
     void AddBranch(Greyroad branch)
@@ -731,15 +930,24 @@ public class Greyroad : GreyPrimitive
         return true;
     }
 
-    /// <summary>Keeps every ledge and branch on the same stretch of road after a vertex was added or removed.</summary>
+    /// <summary>Keeps every ledge, branch and gap on the same stretch of road after a vertex was added or removed.</summary>
     void ShiftDependentParams(Func<float, float> shift)
     {
+        for (int i = _gaps.Count - 1; i >= 0; i--)
+        {
+            var gap = new Vector2(Mathf.Clamp(shift(_gaps[i].x), 0f, SegmentCount), Mathf.Clamp(shift(_gaps[i].y), 0f, SegmentCount));
+            if (gap.y - gap.x < MinGapSpan) _gaps.RemoveAt(i);
+            else _gaps[i] = gap;
+        }
         foreach (var ledge in _ledges)
             if (ledge != null && ledge._ledgeSource == this)
                 ledge.SetLedgeRange(shift(ledge._ledgeStart), shift(ledge._ledgeEnd));
         foreach (var branch in _branches)
-            if (branch != null && branch._branchSource == this)
-                branch._branchParam = Mathf.Clamp(shift(branch._branchParam), 0f, SegmentCount);
+        {
+            if (branch == null) continue;
+            if (branch._branchSource == this) branch._branchParam = Mathf.Clamp(shift(branch._branchParam), 0f, SegmentCount);
+            if (branch._endBranchSource == this) branch._endBranchParam = Mathf.Clamp(shift(branch._endBranchParam), 0f, SegmentCount);
+        }
     }
 
     static float ParamAfterInsert(float param, int segment, float t)
@@ -771,42 +979,50 @@ public class Greyroad : GreyPrimitive
         if (IsBranch)
         {
             _branchSource.AddBranch(this);
-            AnchorBranchStart();
+            AnchorVertex(0, _branchSource, _branchParam, _branchOffset);
+        }
+        if (IsEndBranch)
+        {
+            _endBranchSource.AddBranch(this);
+            AnchorVertex(_vertices.Count - 1, _endBranchSource, _endBranchParam, _endBranchOffset);
         }
     }
 
     /// <summary>
-    /// Puts the first vertex on the source road's path and matches the source's surface there, so
-    /// the two meshes meet flush: the cross-section up follows the source's up (banking), and the
-    /// handle keeps only its direction within the source's surface plane.
+    /// Puts the first or last vertex on the source road's path and matches the source's surface
+    /// there, so the two meshes meet flush: the cross-section up follows the source's up (banking),
+    /// and the handle keeps only its direction within the source's surface plane.
     /// </summary>
-    void AnchorBranchStart()
+    void AnchorVertex(int index, Greyroad source, float param, float offset)
     {
-        var source = _branchSource;
         Transform from = source.transform, to = transform;
-        var first = _vertices[0];
-        if (!source.GetPathFrameLocal(_branchParam, out Vector3 position, out _, out Vector3 sourceUp, out Vector3 sourceRight))
+        var vertex = _vertices[index];
+        if (!source.GetPathFrameLocal(param, out Vector3 position, out _, out Vector3 sourceUp, out Vector3 sourceRight))
         {
-            // A degenerate source path has no surface to match; keep the start on its spline.
-            first.position = to.InverseTransformPoint(from.TransformPoint(source.GetPathPointLocal(_branchParam)));
-            _vertices[0] = first;
+            // A degenerate source path has no surface to match; keep the vertex on its spline.
+            vertex.position = to.InverseTransformPoint(from.TransformPoint(source.GetPathPointLocal(param)));
+            _vertices[index] = vertex;
             return;
         }
-        first.position = to.InverseTransformPoint(from.TransformPoint(position + sourceRight * _branchOffset));
-        Vector3 up =to.InverseTransformVector(from.TransformVector(sourceUp)).normalized;
+        vertex.position = to.InverseTransformPoint(from.TransformPoint(position + sourceRight * offset));
+        Vector3 up = to.InverseTransformVector(from.TransformVector(sourceUp)).normalized;
 
-        Vector3 handle = Vector3.ProjectOnPlane(first.handleRotation * Vector3.forward, up);
+        Vector3 handle = Vector3.ProjectOnPlane(vertex.handleRotation * Vector3.forward, up);
         if (handle.sqrMagnitude < 1e-8f && _vertices.Count > 1)
-            handle = Vector3.ProjectOnPlane(_vertices[1].position - first.position, up);
+        {
+            // The handle points along the road: away from the start, toward the end.
+            Vector3 along = index == 0 ? _vertices[1].position - vertex.position : vertex.position - _vertices[index - 1].position;
+            handle = Vector3.ProjectOnPlane(along, up);
+        }
         if (handle.sqrMagnitude > 1e-8f)
         {
             handle.Normalize();
-            first.handleRotation = Quaternion.LookRotation(handle, Vector3.up);
+            vertex.handleRotation = Quaternion.LookRotation(handle, Vector3.up);
             Vector3 refUp = to.InverseTransformDirection(Vector3.up).normalized;
             ReferenceFrame(handle, refUp, out _, out Vector3 flatUp);
-            first.bankingAngle = Vector3.SignedAngle(flatUp, up, handle) * Mathf.Deg2Rad;
+            vertex.bankingAngle = Vector3.SignedAngle(flatUp, up, handle) * Mathf.Deg2Rad;
         }
-        _vertices[0] = first;
+        _vertices[index] = vertex;
     }
 
     // Set while this road rebuilds its ledges and branches; ends reference cycles.
@@ -833,7 +1049,8 @@ public class Greyroad : GreyPrimitive
         {
             var road = dependents[i];
             // Deleted roads, roads linked elsewhere and the entries a duplicated source copied are dropped.
-            if (road == null || road == this || (ledges ? road._ledgeSource : road._branchSource) != this)
+            if (road == null || road == this
+                || (ledges ? road._ledgeSource != this : road._branchSource != this && road._endBranchSource != this))
                 dependents.RemoveAt(i);
             else road.RebuildMesh();
         }
@@ -846,6 +1063,7 @@ public class Greyroad : GreyPrimitive
         _baseHeight  = 2f;
         _splineSmoothing = 0.5f;
         _activeFaces = DefaultActiveFaces();
+        _cornerOffsets = Array.Empty<Vector3>();
     }
 
     // ─── Mesh generation ────────────────────────────────────────
@@ -875,6 +1093,9 @@ public class Greyroad : GreyPrimitive
         public float halfHeight;
         public float arcLen;  // cumulative distance along the spline, in local units
         public float param;   // segment index + fraction of that segment's length
+        public float lengthFraction; // 0 at the first ring, 1 at the last, by length: the blend of the corner offsets
+        // Local-space offsets of the cross-section's corners from the box shape; zero without corner offsets.
+        public Vector3 leftBottomOffset, rightBottomOffset, leftTopOffset, rightTopOffset;
     }
 
     protected override void GenerateMesh(Mesh mesh)
@@ -884,7 +1105,7 @@ public class Greyroad : GreyPrimitive
 
         float density = ComputeEffectiveDensity();
 
-        RingFrame[] frames = IsLedge ? BuildLedgeFrames() : BuildFrames(density, 0f, SegmentCount);
+        RingFrame[] frames = BuildMeshFrames(density);
         int ringCount = frames.Length;
         if (ringCount < 2) { mesh.Clear(); return; }
         if (IsLedge) SyncLedgeVertices(frames);
@@ -909,12 +1130,31 @@ public class Greyroad : GreyPrimitive
         // For each side strip we emit a quad strip between ring i and ring i+1, with
         // wN or sN slices across the cross-section edge and (ringCount-1) slices along length.
 
-        if (_activeFaces[FaceTop])      EmitFaceStrip(frames, ringCount, wN, FaceTop,      verts, norms, uvs, tris);
-        if (_activeFaces[FaceBottom])   EmitFaceStrip(frames, ringCount, wN, FaceBottom,   verts, norms, uvs, tris);
-        if (_activeFaces[FaceLeftSide]) EmitFaceStrip(frames, ringCount, sN, FaceLeftSide, verts, norms, uvs, tris);
-        if (_activeFaces[FaceRightSide])EmitFaceStrip(frames, ringCount, sN, FaceRightSide,verts, norms, uvs, tris);
-        if (_activeFaces[FaceStartCap]) EmitCapQuad(frames[0],              wN, sN, isStart: true,  verts, norms, uvs, tris);
-        if (_activeFaces[FaceEndCap])   EmitCapQuad(frames[ringCount - 1], wN, sN, isStart: false, verts, norms, uvs, tris);
+        if (!HasGaps)
+            EmitPiece(frames, wN, sN, _activeFaces[FaceStartCap], _activeFaces[FaceEndCap], verts, norms, uvs, tris);
+        else
+        {
+            // Each stretch between gaps is built from the same rings as the whole road would be, so
+            // nothing outside a gap moves. The caps facing a gap are always shown.
+            float pieceStart = 0f, max = SegmentCount;
+            float fromArc = frames[0].arcLen, length = frames[ringCount - 1].arcLen - fromArc;
+            for (int i = 0; i <= _gaps.Count; i++)
+            {
+                float pieceEnd = i < _gaps.Count ? _gaps[i].x : max;
+                if (pieceEnd - pieceStart >= MinGapSpan)
+                {
+                    RingFrame[] piece = BuildFrames(density, pieceStart, pieceEnd);
+                    if (piece.Length >= 2)
+                    {
+                        ApplyCornerOffsets(piece, fromArc, length);
+                        bool startCap = pieceStart > 0f || _activeFaces[FaceStartCap];
+                        bool endCap = pieceEnd < max || _activeFaces[FaceEndCap];
+                        EmitPiece(piece, wN, sN, startCap, endCap, verts, norms, uvs, tris);
+                    }
+                }
+                if (i < _gaps.Count) pieceStart = _gaps[i].y;
+            }
+        }
 
         mesh.Clear();
         mesh.SetVertices(verts);
@@ -923,6 +1163,52 @@ public class Greyroad : GreyPrimitive
         mesh.SetTriangles(tris, 0);
         mesh.RecalculateNormals();
     }
+
+    /// <summary>The faces of one unbroken stretch of the road, with its caps when asked for.</summary>
+    void EmitPiece(RingFrame[] frames, int wN, int sN, bool startCap, bool endCap,
+        List<Vector3> verts, List<Vector3> norms, List<Vector2> uvs, List<int> tris)
+    {
+        int ringCount = frames.Length;
+        if (_activeFaces[FaceTop])      EmitFaceStrip(frames, ringCount, wN, FaceTop,      verts, norms, uvs, tris);
+        if (_activeFaces[FaceBottom])   EmitFaceStrip(frames, ringCount, wN, FaceBottom,   verts, norms, uvs, tris);
+        if (_activeFaces[FaceLeftSide]) EmitFaceStrip(frames, ringCount, sN, FaceLeftSide, verts, norms, uvs, tris);
+        if (_activeFaces[FaceRightSide])EmitFaceStrip(frames, ringCount, sN, FaceRightSide,verts, norms, uvs, tris);
+        if (startCap) EmitCapQuad(frames[0],             wN, sN, isStart: true,  verts, norms, uvs, tris);
+        if (endCap)   EmitCapQuad(frames[ringCount - 1], wN, sN, isStart: false, verts, norms, uvs, tris);
+    }
+
+    /// <summary>Ring frames the mesh is built from (a ledge's derived path, else the road's own spline), with the corner offsets.</summary>
+    RingFrame[] BuildMeshFrames(float density)
+    {
+        RingFrame[] frames = IsLedge ? BuildLedgeFrames() : BuildFrames(density, 0f, SegmentCount);
+        int last = frames.Length - 1;
+        // Legitimate filter: a degenerate path has no rings to offset.
+        if (last < 1) return frames;
+        ApplyCornerOffsets(frames, frames[0].arcLen, frames[last].arcLen - frames[0].arcLen);
+        return frames;
+    }
+
+    /// <summary>
+    /// Sets the rings' length fractions over the whole road (from arc length <paramref name="fromArc"/>,
+    /// <paramref name="length"/> long) and the corner offsets blended by them.
+    /// </summary>
+    void ApplyCornerOffsets(RingFrame[] frames, float fromArc, float length)
+    {
+        int last = frames.Length - 1;
+        for (int i = 0; i <= last; i++)
+        {
+            ref RingFrame f = ref frames[i];
+            f.lengthFraction = length > 1e-6f ? Mathf.Clamp01((f.arcLen - fromArc) / length) : (float)i / Mathf.Max(1, last);
+            if (!HasCornerOffsets) continue;
+            f.leftBottomOffset  = SectionOffset(f, Vector3.Lerp(_cornerOffsets[0], _cornerOffsets[4], f.lengthFraction));
+            f.rightBottomOffset = SectionOffset(f, Vector3.Lerp(_cornerOffsets[1], _cornerOffsets[5], f.lengthFraction));
+            f.leftTopOffset     = SectionOffset(f, Vector3.Lerp(_cornerOffsets[2], _cornerOffsets[6], f.lengthFraction));
+            f.rightTopOffset    = SectionOffset(f, Vector3.Lerp(_cornerOffsets[3], _cornerOffsets[7], f.lengthFraction));
+        }
+    }
+
+    /// <summary>Local-space vector of a corner offset given along a ring's right, up and path direction.</summary>
+    static Vector3 SectionOffset(in RingFrame f, Vector3 offset) => f.right * offset.x + f.up * offset.y + f.tangent * offset.z;
 
     /// <summary>Ring frames of this road's own spline between two path parameters, in local space.</summary>
     RingFrame[] BuildFrames(float density, float from, float to)
@@ -1010,11 +1296,14 @@ public class Greyroad : GreyPrimitive
     /// <summary>One cross-section of the path the mesh is built from, in world space.</summary>
     public struct PathFrame
     {
-        public Vector3 position;  // top centre
+        public Vector3 position;  // top centre of the box shape
         public Vector3 tangent;   // unit, toward higher path parameters
-        public Vector3 halfRight; // top centre to the right top edge
-        public Vector3 drop;      // top to bottom
+        public Vector3 halfRight; // top centre to the right top edge of the box shape
+        public Vector3 drop;      // top to bottom of the box shape
         public float param;       // segment index + length fraction; a ledge reports its source's parameter
+        public float lengthFraction; // 0 at the first frame, 1 at the last, by length: the blend of the corner offsets
+        // The cross-section's corners with the corner offsets.
+        public Vector3 leftBottom, rightBottom, leftTop, rightTop;
     }
 
     /// <summary>
@@ -1024,16 +1313,25 @@ public class Greyroad : GreyPrimitive
     public void GetPathFramesWorld(List<PathFrame> result)
     {
         result.Clear();
-        RingFrame[] frames = IsLedge ? BuildLedgeFrames() : BuildFrames(ComputeEffectiveDensity(), 0f, SegmentCount);
+        RingFrame[] frames = BuildMeshFrames(ComputeEffectiveDensity());
         foreach (var f in frames)
+        {
+            Vector3 halfRight = f.right * (_baseWidth * f.halfWidth);
+            Vector3 drop = f.up * -(_baseHeight * f.halfHeight * 2f);
             result.Add(new PathFrame
             {
-                position  = transform.TransformPoint(f.position),
-                tangent   = transform.TransformDirection(f.tangent),
-                halfRight = transform.TransformVector(f.right * (_baseWidth * f.halfWidth)),
-                drop      = transform.TransformVector(f.up * -(_baseHeight * f.halfHeight * 2f)),
-                param     = f.param,
+                position       = transform.TransformPoint(f.position),
+                tangent        = transform.TransformDirection(f.tangent),
+                halfRight      = transform.TransformVector(halfRight),
+                drop           = transform.TransformVector(drop),
+                param          = f.param,
+                lengthFraction = f.lengthFraction,
+                leftBottom     = transform.TransformPoint(f.position - halfRight + drop + f.leftBottomOffset),
+                rightBottom    = transform.TransformPoint(f.position + halfRight + drop + f.rightBottomOffset),
+                leftTop        = transform.TransformPoint(f.position - halfRight + f.leftTopOffset),
+                rightTop       = transform.TransformPoint(f.position + halfRight + f.rightTopOffset),
             });
+        }
     }
 
     static void ComputeRingFrames(List<SplineSample> samples, RingFrame[] frames, Vector3 refUp)
@@ -1088,29 +1386,34 @@ public class Greyroad : GreyPrimitive
         float halfW = baseWidth * f.halfWidth;
         float fullH = baseHeight * (f.halfHeight * 2f);
         float w, h;
+        Vector3 offset;
         switch (face)
         {
             case FaceTop:    // u: -w → +w at h=0 → u_dir = +right, tangent×right = up ✓
                 w = Mathf.Lerp(-halfW, +halfW, u); h = 0f;
+                offset = Vector3.Lerp(f.leftTopOffset, f.rightTopOffset, u);
                 normal = f.up;
                 break;
             case FaceBottom: // u: +w → -w at h=-fullH → u_dir = -right, tangent×(-right) = -up ✓
                 w = Mathf.Lerp(+halfW, -halfW, u); h = -fullH;
+                offset = Vector3.Lerp(f.rightBottomOffset, f.leftBottomOffset, u);
                 normal = -f.up;
                 break;
             case FaceLeftSide:  // u: -fullH → 0 at -w → u_dir = +up, tangent×up = -right ✓
                 w = -halfW; h = Mathf.Lerp(-fullH, 0f, u);
+                offset = Vector3.Lerp(f.leftBottomOffset, f.leftTopOffset, u);
                 normal = -f.right;
                 break;
             case FaceRightSide: // u: 0 → -fullH at +w → u_dir = -up, tangent×(-up) = +right ✓
                 w = +halfW; h = Mathf.Lerp(0f, -fullH, u);
+                offset = Vector3.Lerp(f.rightTopOffset, f.rightBottomOffset, u);
                 normal = f.right;
                 break;
             default:
-                w = 0f; h = 0f; normal = f.tangent;
+                w = 0f; h = 0f; offset = Vector3.zero; normal = f.tangent;
                 break;
         }
-        pos = f.position + f.right * w + f.up * h;
+        pos = f.position + f.right * w + f.up * h + offset;
         uvU = halfW > 1e-5f ? (w + halfW) / (2f * halfW) : 0.5f;
         uvU = Mathf.Clamp(uvU, k_UvEdgeInset, 1f - k_UvEdgeInset);
     }
@@ -1130,7 +1433,7 @@ public class Greyroad : GreyPrimitive
                 verts.Add(p);
                 norms.Add(n);
                 // Top-down projected UV: U spans 0-1 across the width, V repeats by arc length.
-                uvs.Add(new Vector2(uvU * _uvUMultiplier, frames[ring].arcLen * _uvVMultiplier));
+                uvs.Add(new Vector2(uvU * _uvUMultiplier + _uvUOffset, frames[ring].arcLen * _uvVMultiplier + _uvVOffset));
             }
         }
 
@@ -1171,12 +1474,14 @@ public class Greyroad : GreyPrimitive
             {
                 float su = i / (float)(cols - 1);        // 0 → left, 1 → right (along width)
                 float w  = Mathf.Lerp(-halfW, +halfW, su);
-                verts.Add(f.position + f.right * w + f.up * h);
+                Vector3 offset = Vector3.Lerp(Vector3.Lerp(f.leftTopOffset, f.rightTopOffset, su),
+                    Vector3.Lerp(f.leftBottomOffset, f.rightBottomOffset, su), sv);
+                verts.Add(f.position + f.right * w + f.up * h + offset);
                 norms.Add(normal);
                 // Caps are vertical, so the top-down projection collapses their height axis:
                 // U spans the width, V is the cap's constant arc-length position.
                 float capU = Mathf.Clamp(su, k_UvEdgeInset, 1f - k_UvEdgeInset);
-                uvs.Add(new Vector2(capU * _uvUMultiplier, f.arcLen * _uvVMultiplier));
+                uvs.Add(new Vector2(capU * _uvUMultiplier + _uvUOffset, f.arcLen * _uvVMultiplier + _uvVOffset));
             }
         }
 
@@ -1525,8 +1830,9 @@ public class Greyroad : GreyPrimitive
         var vertex = _vertices[index];
         Vector3 authored = transform.TransformVector(GetVertexHandleDirLocal(index) * vertex.handleLength);
         Vector3 smooth = _smoothingDerivatives[index];
-        // A branch start keeps its locked handle so the path leaves the source road flush.
-        float amount = index == 0 && IsBranch ? 0f : Mathf.Clamp01(_splineSmoothing);
+        // A linked first or last vertex keeps its locked handle so the path meets the source road flush.
+        bool anchored = (index == 0 && IsBranch) || (index == _vertices.Count - 1 && IsEndBranch);
+        float amount = anchored ? 0f : Mathf.Clamp01(_splineSmoothing);
         Vector3 direction = authored.sqrMagnitude < 1e-12f ? smooth.normalized
             : smooth.sqrMagnitude < 1e-12f ? authored.normalized
             : Vector3.Slerp(authored.normalized, smooth.normalized, amount).normalized;

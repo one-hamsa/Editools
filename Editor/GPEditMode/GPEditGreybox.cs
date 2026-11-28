@@ -13,15 +13,40 @@ static partial class GPEdit
 {
     enum GbDrag { None, Edge, FaceNormal, Extrude }
 
-    /// <summary>One box taking part in a face or edge move.</summary>
-    sealed class GbDragBox
+    /// <summary>
+    /// Eight corners moved by a face or edge drag (a box's corners, a ledge's corner offsets). Corner
+    /// index bits follow <see cref="GPEditShared.EdgeCornerIndices"/>.
+    /// </summary>
+    class CornerDrag
     {
-        public Greybox box;
-        public Vector3[] start;                           // corners at drag start
-        public readonly Vector3[] offsets = new Vector3[8]; // this event's offset per corner, in box local space
+        public Vector3[] start;                           // corner values at drag start
+        public readonly Vector3[] offsets = new Vector3[8]; // this event's offset per corner
         public int direct;    // corner bits a dragged element moves this event
         public int mirrored;  // corner bits only symmetry moves this event
         public int displaced; // corner bits the previous event left away from their start position
+
+        /// <summary>
+        /// Writes into <paramref name="values"/> each corner moved this event (start plus offset) and
+        /// each corner an earlier event displaced (back to start), and returns their bits.
+        /// </summary>
+        public int ResolveCorners(Vector3[] values)
+        {
+            int moved = direct | mirrored;
+            int touched = moved | displaced;
+            for (int corner = 0; corner < 8; corner++)
+            {
+                if ((touched & (1 << corner)) == 0) continue;
+                values[corner] = (moved & (1 << corner)) != 0 ? start[corner] + offsets[corner] : start[corner];
+            }
+            displaced = moved;
+            return touched;
+        }
+    }
+
+    /// <summary>One box taking part in a face or edge move; offsets are in box local space.</summary>
+    sealed class GbDragBox : CornerDrag
+    {
+        public Greybox box;
     }
 
     /// <summary>One face or edge taking part in a move. Element 0 of the list is the lead: the pressed one.</summary>
@@ -378,7 +403,7 @@ static partial class GPEdit
             Vector3 world = i == 0 ? leadWorld : element.follower.Update(ref s_gbCoordinates);
             element.local = element.box.box.transform.InverseTransformVector(world);
             int[] corners = face ? GPEditShared.FaceCornerIndices[element.index] : GPEditShared.EdgeCornerIndices[element.index];
-            foreach (int corner in corners) AddGreyboxDragOffset(element.box, corner, element.local, true, sum);
+            foreach (int corner in corners) AddCornerDragOffset(element.box, corner, element.local, true, sum);
             s_gbDragElements[i] = element;
         }
 
@@ -390,16 +415,18 @@ static partial class GPEdit
             else if (face)
             {
                 foreach (int corner in GPEditShared.FaceCornerIndices[element.index ^ 1])
-                    AddGreyboxDragOffset(element.box, corner, -element.local, false, sum);
+                    AddCornerDragOffset(element.box, corner, -element.local, false, sum);
             }
             else
             {
-                if (element.mirrorAxes == 0) element.mirrorAxes = PickEdgeMirrorAxes(element.box.box, element.index, element.local);
+                if (element.mirrorAxes == 0)
+                    element.mirrorAxes = PickEdgeMirrorAxes(element.index,
+                        Vector3.Scale(element.local, element.box.box.transform.lossyScale), s_gbCoordinates.anchor);
                 if (element.mirrorAxes != 0)
                 {
                     Vector3 mirrored = MirrorEdgeDelta(element.local, element.mirrorAxes);
                     foreach (int corner in GPEditShared.EdgeCornerIndices[element.index])
-                        AddGreyboxDragOffset(element.box, corner ^ element.mirrorAxes, mirrored, false, sum);
+                        AddCornerDragOffset(element.box, corner ^ element.mirrorAxes, mirrored, false, sum);
                 }
             }
             s_gbDragElements[i] = element;
@@ -408,33 +435,33 @@ static partial class GPEdit
         foreach (var dragBox in s_gbDragBoxes) WriteGreyboxDragCorners(dragBox);
     }
 
-    static void AddGreyboxDragOffset(GbDragBox dragBox, int corner, Vector3 local, bool direct, bool sum)
+    static void AddCornerDragOffset(CornerDrag drag, int corner, Vector3 offset, bool direct, bool sum)
     {
         int bit = 1 << corner;
         if (direct)
         {
-            dragBox.offsets[corner] = sum && (dragBox.direct & bit) != 0 ? dragBox.offsets[corner] + local : local;
-            dragBox.direct |= bit;
+            drag.offsets[corner] = sum && (drag.direct & bit) != 0 ? drag.offsets[corner] + offset : offset;
+            drag.direct |= bit;
         }
-        else if ((dragBox.direct & bit) == 0)
+        else if ((drag.direct & bit) == 0)
         {
-            dragBox.offsets[corner] = sum && (dragBox.mirrored & bit) != 0 ? dragBox.offsets[corner] + local : local;
-            dragBox.mirrored |= bit;
+            drag.offsets[corner] = sum && (drag.mirrored & bit) != 0 ? drag.offsets[corner] + offset : offset;
+            drag.mirrored |= bit;
         }
     }
 
     /// <summary>
-    /// Local axis bits (matching the corner index bits) a symmetric edge drag is mirrored across,
-    /// picked from the drag direction: across the box along the dominant movement axis, or both
-    /// axes (the diagonally opposite edge) when the edge slides along itself. 0 while the drag is
-    /// too short to tell.
+    /// Axis bits (matching the corner index bits) a symmetric edge drag is mirrored across,
+    /// picked from the drag direction: across the element along the dominant movement axis, or
+    /// both axes (the diagonally opposite edge) when the edge slides along itself. 0 while the drag
+    /// is too short to tell. <paramref name="scaledDelta"/> is the edge's movement along the three
+    /// axes in world units; <paramref name="anchor"/> sizes the threshold.
     /// </summary>
-    static int PickEdgeMirrorAxes(Greybox box, int edge, Vector3 localDelta)
+    static int PickEdgeMirrorAxes(int edge, Vector3 scaledDelta, Vector3 anchor)
     {
         int axis = edge / 4, u = (axis + 1) % 3, v = (axis + 2) % 3;
-        Vector3 scaled = Vector3.Scale(localDelta, box.transform.lossyScale);
-        float along = Mathf.Abs(scaled[axis]), acrossU = Mathf.Abs(scaled[u]), acrossV = Mathf.Abs(scaled[v]);
-        float threshold = HandleUtility.GetHandleSize(s_gbCoordinates.anchor) * 0.02f;
+        float along = Mathf.Abs(scaledDelta[axis]), acrossU = Mathf.Abs(scaledDelta[u]), acrossV = Mathf.Abs(scaledDelta[v]);
+        float threshold = HandleUtility.GetHandleSize(anchor) * 0.02f;
         if (Mathf.Max(along, Mathf.Max(acrossU, acrossV)) < threshold) return 0;
         if (along > acrossU && along > acrossV) return (1 << u) | (1 << v);
         return acrossU >= acrossV ? 1 << u : 1 << v;
@@ -460,17 +487,8 @@ static partial class GPEdit
     /// </summary>
     static void WriteGreyboxDragCorners(GbDragBox dragBox)
     {
-        int moved = dragBox.direct | dragBox.mirrored;
-        int touched = moved | dragBox.displaced;
         var box = dragBox.box;
-        for (int corner = 0; corner < 8; corner++)
-        {
-            if ((touched & (1 << corner)) == 0) continue;
-            box.Corners[corner] = (moved & (1 << corner)) != 0
-                ? dragBox.start[corner] + dragBox.offsets[corner]
-                : dragBox.start[corner];
-        }
-        dragBox.displaced = moved;
+        int touched = dragBox.ResolveCorners(box.Corners);
 
         box.RebuildMesh();
         EditorUtility.SetDirty(box);
@@ -483,6 +501,7 @@ static partial class GPEdit
     static void FinishGreyboxDrag()
     {
         bool extruding = s_gbDrag == GbDrag.Extrude;
+        bool extrudedLinked = s_gbExtrudeLinked;
         using var createdScope = ListPool<GameObject>.Get(out var created);
         if (extruding) FinishGreyboxExtrusions(created);
         else if (GreyPrimitiveSettings.AutoUpdatePivot)
@@ -497,7 +516,14 @@ static partial class GPEdit
 
         // The extruded faces are welded and hidden now.
         ClearSubSelection();
-        if (created.Count == 0 || SelectedPrimitive is GreyBooleanResult) return;
+        if (created.Count == 0) return;
+        if (!extrudedLinked)
+        {
+            // Only the new boxes; the lead's box is first, so it becomes the active object.
+            Selection.objects = created.ToArray();
+            return;
+        }
+        if (SelectedPrimitive is GreyBooleanResult) return;
         using var selectionScope = ListPool<Object>.Get(out var selection);
         selection.AddRange(Selection.objects);
         // The lead's new box becomes the active object.

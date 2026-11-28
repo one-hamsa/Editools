@@ -1,11 +1,15 @@
 using System.Collections.Generic;
 using UnityEditor;
+using UnityEditor.EditorTools;
 using UnityEngine;
 
 /// <summary>
 /// Quick Transform: hold W/E/R + drag anywhere in the Scene View to
 /// move/rotate/scale selected objects without grabbing a gizmo handle.
 /// Standard tool switching (tap W/E/R) still works normally.
+/// When the tool before the key press was not Move, Rotate or Scale (View, Rect, Transform,
+/// Grey Primitive Edit Mode, a custom tool), releasing the key after a quick transform
+/// returns to that tool.
 ///
 /// While any mode key is held, a wireframe bounding box wraps the selection
 /// (including all child MeshRenderers and SkinnedMeshRenderers).
@@ -78,6 +82,7 @@ static partial class QuickTransform
             SceneView.duringSceneGui -= OnSceneGUI;
             Undo.undoRedoPerformed -= OnUndoRedo;
             wHeld = eHeld = rHeld = rmbHeld = false;
+            restoreToolOnRelease = false;
             if (phase != Phase.Idle) { GUIUtility.hotControl = 0; ResetState(); }
             Tools.hidden = false;
         }
@@ -125,6 +130,12 @@ static partial class QuickTransform
     static bool rmbHeld;
     static double modeKeyDownTime;   // EditorApplication.timeSinceStartup when mode key first pressed
     static Mode suppressKeyUpFor;
+
+    // Tool to return to after a quick transform. Unity's W/E/R shortcut switches the tool
+    // before Quick Transform sees the key, so it is recorded while no mode key is held.
+    static Tool       toolBeforeModeKey = Tool.Move;
+    static System.Type customToolBeforeModeKey;
+    static bool       restoreToolOnRelease;
 
     // Drag data
     static Vector2      mousePressPos;
@@ -281,6 +292,8 @@ static partial class QuickTransform
             return;
         }
 
+        UpdateToolBeforeModeKey(e);
+
         if (suppressKeyUpFor != Mode.None && e.type == EventType.KeyUp)
         {
             bool suppress = (suppressKeyUpFor == Mode.Move    && e.keyCode == KeyCode.W)
@@ -390,6 +403,30 @@ static partial class QuickTransform
         }
     }
 
+    /// <summary>
+    /// Records the active tool while no mode key is held, and switches back to it once the
+    /// key is released after a quick transform started from a tool other than Move, Rotate or Scale.
+    /// </summary>
+    static void UpdateToolBeforeModeKey(Event e)
+    {
+        if (ModeKeyHeld || phase != Phase.Idle) return;
+
+        if (restoreToolOnRelease)
+        {
+            restoreToolOnRelease = false;
+            if (toolBeforeModeKey == Tool.Custom) ToolManager.SetActiveTool(customToolBeforeModeKey);
+            else Tools.current = toolBeforeModeKey;
+            return;
+        }
+
+        // Layout also runs for the mode-key KeyDown itself, after Unity has already switched the tool.
+        if (e.type != EventType.Repaint && e.type != EventType.MouseMove) return;
+        toolBeforeModeKey = Tools.current;
+        customToolBeforeModeKey = toolBeforeModeKey == Tool.Custom ? ToolManager.activeToolType : null;
+    }
+
+    static bool IsMoveRotateScaleTool(Tool tool) => tool == Tool.Move || tool == Tool.Rotate || tool == Tool.Scale;
+
     static Mode GetHeldMode()
     {
         if (wHeld) return Mode.Move;
@@ -456,6 +493,7 @@ static partial class QuickTransform
             }
         }
 
+        restoreToolOnRelease = !IsMoveRotateScaleTool(toolBeforeModeKey);
         dragButton = e.button;
         moveAlongNormal = e.button == 0 && lockedKind == HoverKind.Face && heldMode == Mode.Move;
         scaleUniform    = e.button == 1 && heldMode == Mode.Scale;
