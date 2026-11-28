@@ -1147,7 +1147,10 @@ static partial class GPEdit
         return go.transform;
     }
 
-    /// <summary>True when <paramref name="folder"/> is a component-less object whose children are exactly the source and ledges of it.</summary>
+    /// <summary>
+    /// True when <paramref name="folder"/> is a component-less object whose children are exactly the
+    /// source, ledges of it, and Boolean Results (a result takes the place of the road it was made from).
+    /// </summary>
     static bool IsLedgeGroupFolder(Transform folder, Greyroad source)
     {
         // A scene-root road has no parent, so no folder.
@@ -1156,6 +1159,7 @@ static partial class GPEdit
         if (components.Length != 1) return false;
         foreach (Transform child in folder)
         {
+            if (child.TryGetComponent<GreyBooleanResult>(out _)) continue;
             if (!child.TryGetComponent<Greyroad>(out var road)) return false;
             if (road != source && road.LedgeSource != source) return false;
         }

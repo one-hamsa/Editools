@@ -19,8 +19,10 @@ using Editools.Geometry;
 /// bilinear (a, b) parameter space and meshed with the SAME grid a Greybox gives that face, so uncut
 /// regions match the source box exactly (even on distorted, non-planar faces) and the cut edge is
 /// clipped exactly. Surfaces without a box face (mesh-based inputs, frozen inner cuts) are meshed as a
-/// planar grid aligned to their longest outline edge. The boolean is computed only in the editor (the
-/// result is serialized), so no CSG runs in a player build.
+/// planar grid aligned to their longest outline edge. A Greyroad input (a road or a ledge) is curved:
+/// its solid is built from its rings, every fragment keeps the road's own normals and UVs, and only
+/// the part of the road near the other input goes through the CSG. The boolean is computed only in
+/// the editor (the result is serialized), so no CSG runs in a player build.
 /// </summary>
 public class GreyBooleanResult : GreyPrimitive
 {
@@ -39,6 +41,11 @@ public class GreyBooleanResult : GreyPrimitive
     const int k_SubjectPartFaceBase  = 1000;
     const int k_OperatorPartFaceBase = 2000;
     const int k_PartFaceRange        = 1000; // parts beyond range / 6 fall back to the body tag
+    // A curved input (Greyroad) is tagged per source triangle: k_SourceBase + its index in _sources.
+    // The role that triangle plays, one of the body / hidden / cut-level tags above, is stored there.
+    const int k_SourceBase = 1 << 20;
+    // Role of a cap that only closes the part of a curved Subject taking part in the CSG. Never in a baked solid.
+    const int k_InternalCapRole = -2;
 
     [SerializeField, HideInInspector]
     [Tooltip("The Subject this result is carved from. Set by the orchestrator; not user-edited.")]
@@ -101,6 +108,18 @@ public class GreyBooleanResult : GreyPrimitive
     [NonSerialized] CsgSolid _bakedSolid;
     [NonSerialized] bool[]   _bakedActiveFaces;
     [NonSerialized] float    _bakedUvScale;
+
+    /// <summary>A source triangle of a curved input, in this result's local space, and the tag it stands for.</summary>
+    struct Source
+    {
+        public CsgSourceTriangle triangle;
+        public int role;
+    }
+
+    // Source triangles the polygons of _bakedSolid tagged k_SourceBase + index refer to; rebuilt with it.
+    [NonSerialized] List<Source> _sources = new List<Source>();
+    // Surface ids handed out so far; each curved input gets its own range, so fragments of two inputs never share vertices.
+    [NonSerialized] int _sourceSurfaces;
 #endif
 
     protected override void GenerateMesh(Mesh mesh)
@@ -139,6 +158,14 @@ public class GreyBooleanResult : GreyPrimitive
         _opLocal = null;
         _subjPartLocal = null;
         _opPartLocal = null;
+        _sources.Clear();
+        _sourceSurfaces = 0;
+
+        // A road cut once or several times in a row is computed from the road itself (see ComputeRoadChainSolid).
+        var chain = new List<GreyBooleanResult>(4);
+        if (TryGetRoadChain(chain, out Greyroad chainRoad)) return ComputeRoadChainSolid(chainRoad, chain);
+
+        bool cut = _operator != null && _operator != _subject;
 
         if (_subject is Greybox gb)
         {
@@ -178,28 +205,239 @@ public class GreyBooleanResult : GreyPrimitive
         var subject = new CsgSolid(subjectPolys);
 
         var baked = subject;
-        if (_operator != null && _operator != _subject)
+        if (cut)
         {
             var opPolys = new List<CsgPolygon>();
-            if (_operator is Greybox opBox)
-            {
-                _opLocal = ToLocal(opBox.transform, opBox.Corners);
-                AddBoxPolygons(opPolys, _opLocal, faceTagBase: k_OperatorFaceBase);
-            }
-            else if (_operator is GreyBooleanResult chainedOp)
-                AddResultPolygons(opPolys, chainedOp, keepSubjectFaceTags: false, bodyTag: k_OperatorBodyTag);
-            else if (_operator is GreyboxCompound opCompound)
-            {
-                _opPartLocal = new Vector3[opCompound.Parts.Count][];
-                AddCompoundPolygons(opPolys, opCompound, k_OperatorBodyTag, 0, _opPartLocal);
-            }
-            else
-                AddMeshPolygons(opPolys, _operator, k_OperatorBodyTag);
-
+            AddOperatorPolygons(opPolys, _subject);
             if (opPolys.Count > 0)
                 baked = CsgSolid.Subtract(subject, new CsgSolid(opPolys));
         }
         return baked;
+    }
+
+    /// <summary>
+    /// Adds this result's own Operator. A road Operator is cut down to the part near
+    /// <paramref name="subjectForBounds"/>: CSG cost grows fast with the length of a road.
+    /// </summary>
+    void AddOperatorPolygons(List<CsgPolygon> opPolys, GreyPrimitive subjectForBounds)
+    {
+        if (_operator is Greybox opBox)
+        {
+            _opLocal = ToLocal(opBox.transform, opBox.Corners);
+            AddBoxPolygons(opPolys, _opLocal, faceTagBase: k_OperatorFaceBase);
+        }
+        else if (_operator is GreyBooleanResult chainedOp)
+            AddResultPolygons(opPolys, chainedOp, keepSubjectFaceTags: false, bodyTag: k_OperatorBodyTag);
+        else if (_operator is GreyboxCompound opCompound)
+        {
+            _opPartLocal = new Vector3[opCompound.Parts.Count][];
+            AddCompoundPolygons(opPolys, opCompound, k_OperatorBodyTag, 0, _opPartLocal);
+        }
+        else if (_operator is Greyroad opRoad)
+            AddRoadPolygons(opPolys, opRoad, k_OperatorBodyTag, RegionAround(subjectForBounds), null);
+        else
+            AddMeshPolygons(opPolys, _operator, k_OperatorBodyTag);
+    }
+
+    /// <summary>The bounds of an input as a one-entry region list; null (no limit) when it has no bounds.</summary>
+    List<Bounds> RegionAround(GreyPrimitive input) =>
+        TryGetInputBounds(input, out Bounds bounds) ? new List<Bounds>(1) { bounds } : null;
+
+    /// <summary>
+    /// True when this result's Subject is a road, or a chain of results that ends in a road
+    /// (road − A − B ...). Fills <paramref name="chain"/> with those results, innermost first, this one last.
+    /// </summary>
+    bool TryGetRoadChain(List<GreyBooleanResult> chain, out Greyroad road)
+    {
+        GreyPrimitive node = this;
+        // The orchestrator rejects ownership cycles; the bound only keeps a corrupt scene from hanging the bake.
+        while (node is GreyBooleanResult result && chain.Count < 256)
+        {
+            chain.Add(result);
+            node = result._subject;
+        }
+        chain.Reverse();
+        road = node as Greyroad;
+        return road != null;
+    }
+
+    /// <summary>
+    /// Solid of a road cut by every Operator of a chain, in order. CSG cost grows fast with the length
+    /// of a road, so the chain is not built on the inner result's whole solid: only the ring steps of
+    /// the road near any of the Operators are cut (closed off by internal caps), by each Operator in
+    /// turn, and the rest of the road joins the result untouched. An inner Operator's faces are frozen
+    /// to its cut level, exactly as <see cref="AddResultPolygons"/> freezes them.
+    /// </summary>
+    CsgSolid ComputeRoadChainSolid(Greyroad road, List<GreyBooleanResult> chain)
+    {
+        var regions = new List<Bounds>(chain.Count);
+        foreach (var level in chain)
+            if (level.HasOperator && TryGetInputBounds(level._operator, out Bounds bounds)) regions.Add(bounds);
+
+        var untouched = new List<CsgPolygon>();
+        var subjectPolys = new List<CsgPolygon>();
+        AddRoadPolygons(subjectPolys, road, k_SubjectBodyTag, regions, untouched);
+        var solid = new CsgSolid(subjectPolys);
+
+        for (int i = 0; i < chain.Count; i++)
+        {
+            var level = chain[i];
+            if (!level.HasOperator) continue;
+            bool own = i == chain.Count - 1;
+            var opPolys = new List<CsgPolygon>();
+            if (own) AddOperatorPolygons(opPolys, road);
+            else if (level._operator is Greyroad opRoad)
+                AddRoadPolygons(opPolys, opRoad, k_OperatorBodyTag, RegionAround(road), null);
+            else AddMeshPolygons(opPolys, level._operator, k_OperatorBodyTag);
+
+            if (opPolys.Count > 0) solid = CsgSolid.Subtract(solid, new CsgSolid(opPolys));
+            if (!own) solid = FreezeOperatorFaces(solid, k_CutLevelBase + i + 1);
+        }
+
+        // The internal caps closed the cut part of the road for the CSG only; the untouched part takes their place.
+        var all = new List<CsgPolygon>(solid.polygons.Count + untouched.Count);
+        foreach (var polygon in solid.polygons)
+            if (Role(polygon.tag) != k_InternalCapRole) all.Add(polygon);
+        all.AddRange(untouched);
+        return new CsgSolid(all);
+    }
+
+    bool HasOperator => _operator != null && _operator != _subject;
+
+    /// <summary>Retags every Operator face of a solid to a cut level, so the next cut's Operator stays distinct.</summary>
+    CsgSolid FreezeOperatorFaces(CsgSolid solid, int levelTag)
+    {
+        var frozen = new List<CsgPolygon>(solid.polygons.Count);
+        foreach (var polygon in solid.polygons)
+        {
+            if (polygon.tag >= k_SourceBase)
+            {
+                int index = polygon.tag - k_SourceBase;
+                var source = _sources[index];
+                if (source.role == k_OperatorBodyTag)
+                {
+                    source.role = levelTag;
+                    _sources[index] = source;
+                }
+                frozen.Add(polygon);
+            }
+            else frozen.Add(IsOperatorTag(polygon.tag) ? new CsgPolygon(polygon.verts, levelTag, polygon.plane) : polygon);
+        }
+        return new CsgSolid(frozen);
+    }
+
+    /// <summary>The body / hidden / cut-level tag a polygon tag stands for: itself, or a source triangle's role.</summary>
+    int Role(int tag) => tag >= k_SourceBase ? _sources[tag - k_SourceBase].role : tag;
+
+    /// <summary>Bounds of an input's solid in this result's local space. False when it has none (deleted or empty).</summary>
+    bool TryGetInputBounds(GreyPrimitive input, out Bounds bounds)
+    {
+        bounds = default;
+        if (input == null) return false; // Deleted inputs contribute no geometry.
+        Matrix4x4 toLocal = transform.worldToLocalMatrix * input.transform.localToWorldMatrix;
+        if (input is Greyroad road) return road.TryGetSolidBounds(toLocal, out bounds);
+
+        bool any = false;
+        if (input is Greybox box)
+            foreach (var corner in box.Corners) Grow(ref bounds, ref any, toLocal.MultiplyPoint3x4(corner));
+        else if (input is GreyBooleanResult result)
+        {
+            foreach (var polygon in result.GetOrComputeSolid().polygons)
+                foreach (var vertex in polygon.verts) Grow(ref bounds, ref any, toLocal.MultiplyPoint3x4(vertex));
+        }
+        else if (input is GreyboxCompound compound)
+        {
+            foreach (var part in compound.Parts)
+            {
+                if (!TryGetInputBounds(part, out Bounds partBounds)) continue;
+                Grow(ref bounds, ref any, partBounds.min);
+                Grow(ref bounds, ref any, partBounds.max);
+            }
+        }
+        else
+        {
+            var filter = input.GetComponent<MeshFilter>();
+            var mesh = filter != null ? filter.sharedMesh : null;
+            if (mesh == null) return false; // AddMeshPolygons reports the missing mesh.
+            Vector3 min = mesh.bounds.min, max = mesh.bounds.max;
+            for (int corner = 0; corner < 8; corner++)
+                Grow(ref bounds, ref any, toLocal.MultiplyPoint3x4(new Vector3(
+                    (corner & 1) == 0 ? min.x : max.x, (corner & 2) == 0 ? min.y : max.y, (corner & 4) == 0 ? min.z : max.z)));
+        }
+        return any;
+    }
+
+    static void Grow(ref Bounds bounds, ref bool any, Vector3 point)
+    {
+        if (any) bounds.Encapsulate(point);
+        else bounds = new Bounds(point, Vector3.zero);
+        any = true;
+    }
+
+    /// <summary>
+    /// Adds a road's closed solid, built from its rings instead of its render mesh, so hidden faces and
+    /// gaps still give a closed shape. Every triangle becomes a source, so its fragments keep the road's
+    /// normals and UVs. With <paramref name="regions"/> (bounds in this result's local space) only the part
+    /// of the road near any of them is added; the rest goes to <paramref name="untouched"/> when given, else is left out.
+    /// </summary>
+    void AddRoadPolygons(List<CsgPolygon> dst, Greyroad road, int role, List<Bounds> regions, List<CsgPolygon> untouched)
+    {
+        Matrix4x4 toLocal = transform.worldToLocalMatrix * road.transform.localToWorldMatrix;
+        var inside = new List<CsgSourceTriangle>();
+        var outside = untouched != null ? new List<CsgSourceTriangle>() : null;
+        // The Subject is rendered from these triangles, so it takes the road's own subdivision; a cutter has no use for it.
+        road.AddSolidTriangles(toLocal, regions, role == k_SubjectBodyTag, inside, outside);
+
+        int surfaceBase = _sourceSurfaces;
+        _sourceSurfaces += 6;
+        Matrix4x4 normalToLocal = toLocal.inverse.transpose;
+        bool reverse = ReversesWinding(road.transform);
+        AddSources(dst, inside, toLocal, normalToLocal, reverse, role, surfaceBase);
+        if (outside != null) AddSources(untouched, outside, toLocal, normalToLocal, reverse, role, surfaceBase);
+    }
+
+    void AddSources(List<CsgPolygon> dst, List<CsgSourceTriangle> triangles, Matrix4x4 toLocal, Matrix4x4 normalToLocal,
+        bool reverse, int role, int surfaceBase)
+    {
+        foreach (var source in triangles)
+        {
+            // A hidden face still closes the solid; only the Subject's own hidden faces stay unrendered.
+            int sourceRole = role;
+            if (role == k_SubjectBodyTag && source.kind == CsgSourceKind.Hidden) sourceRole = k_HiddenSubjectFace;
+            else if (role == k_SubjectBodyTag && source.kind == CsgSourceKind.InternalCap) sourceRole = k_InternalCapRole;
+            int tag = AddSource(Transformed(source, toLocal, normalToLocal, reverse, surfaceBase), sourceRole, out var plane);
+            if (tag < 0) continue; // degenerate triangle
+            var t = _sources[tag - k_SourceBase].triangle;
+            dst.Add(new CsgPolygon(new List<Vector3>(3) { t.a, t.b, t.c }, tag, plane));
+        }
+    }
+
+    /// <summary>Registers a source triangle given in this result's local space and returns its polygon tag, or -1 when it has no area.</summary>
+    int AddSource(CsgSourceTriangle triangle, int role, out CsgPlane plane)
+    {
+        if (!CsgPlane.TryFromPoints(triangle.a, triangle.b, triangle.c, out plane)) return -1;
+        _sources.Add(new Source { triangle = triangle, role = role });
+        return k_SourceBase + _sources.Count - 1;
+    }
+
+    static CsgSourceTriangle Transformed(CsgSourceTriangle source, Matrix4x4 toLocal, Matrix4x4 normalToLocal, bool reverse, int surfaceBase)
+    {
+        var t = source;
+        t.a = toLocal.MultiplyPoint3x4(source.a);
+        t.b = toLocal.MultiplyPoint3x4(source.b);
+        t.c = toLocal.MultiplyPoint3x4(source.c);
+        t.normalA = normalToLocal.MultiplyVector(source.normalA).normalized;
+        t.normalB = normalToLocal.MultiplyVector(source.normalB).normalized;
+        t.normalC = normalToLocal.MultiplyVector(source.normalC).normalized;
+        t.surface = surfaceBase + source.surface;
+        // A mirroring transform turns the triangle's winding over; the normals already map to the outward side.
+        if (reverse)
+        {
+            (t.b, t.c) = (t.c, t.b);
+            (t.normalB, t.normalC) = (t.normalC, t.normalB);
+            (t.uvB, t.uvC) = (t.uvC, t.uvB);
+        }
+        return t;
     }
 
     /// <summary>
@@ -276,6 +514,11 @@ public class GreyBooleanResult : GreyPrimitive
         if (src is GreyboxCompound compound)
         {
             AddCompoundPolygons(dst, compound, tag, levelOffset, partFrames: null);
+            return;
+        }
+        if (src is Greyroad road)
+        {
+            AddRoadPolygons(dst, road, tag, null, null);
             return;
         }
         var mf = src.GetComponent<MeshFilter>();
@@ -367,6 +610,10 @@ public class GreyBooleanResult : GreyPrimitive
         bool reverse = ReversesWinding(src.transform);
         Matrix4x4 toLocal = transform.worldToLocalMatrix * src.transform.localToWorldMatrix;
         Matrix4x4 normalToLocal = toLocal.inverse.transpose;
+        // Source triangles of src's curved inputs are copied into this result's table, once each.
+        int surfaceBase = _sourceSurfaces;
+        _sourceSurfaces += src._sourceSurfaces;
+        using var copiedScope = DictionaryPool<int, int>.Get(out var copiedSources);
         foreach (var p in solid.polygons)
         {
             var verts = new List<Vector3>(p.verts.Count);
@@ -380,17 +627,33 @@ public class GreyBooleanResult : GreyPrimitive
             Vector3 normal = normalToLocal.MultiplyVector(p.plane.normal).normalized;
             var plane = new CsgPlane(normal, Vector3.Dot(normal, toLocal.MultiplyPoint3x4(p.plane.normal * p.plane.w)));
 
+            // A fragment of a curved input is retagged by the role of its source triangle.
+            bool curved = p.tag >= k_SourceBase;
+            int sourceTag = curved ? src._sources[p.tag - k_SourceBase].role : p.tag;
             int tag;
             if (!keepSubjectFaceTags)
                 tag = bodyTag;                                        // src is the Operator: one new cut
-            else if (IsSubjectFaceTag(p.tag) && !keepBoxFaceTags)
-                tag = p.tag < 6 && src._bakedActiveFaces != null && !src._bakedActiveFaces[p.tag] ? k_HiddenSubjectFace : bodyTag;
-            else if (IsSubjectFaceTag(p.tag) || p.tag == k_SubjectBodyTag || p.tag == k_HiddenSubjectFace)
-                tag = p.tag;                                          // Subject-derived (level 0)
-            else if (IsCutLevelTag(p.tag))
-                tag = p.tag + levelOffset;                            // inner cut within this subject group
+            else if (IsSubjectFaceTag(sourceTag) && !keepBoxFaceTags)
+                tag = sourceTag < 6 && src._bakedActiveFaces != null && !src._bakedActiveFaces[sourceTag] ? k_HiddenSubjectFace : bodyTag;
+            else if (IsSubjectFaceTag(sourceTag) || sourceTag == k_SubjectBodyTag || sourceTag == k_HiddenSubjectFace)
+                tag = sourceTag;                                      // Subject-derived (level 0)
+            else if (IsCutLevelTag(sourceTag))
+                tag = sourceTag + levelOffset;                        // inner cut within this subject group
             else
                 tag = frozenLevel;                                    // src's own Operator -> freeze its level
+
+            if (curved)
+            {
+                if (!copiedSources.TryGetValue(p.tag, out int copied))
+                {
+                    var triangle = Transformed(src._sources[p.tag - k_SourceBase].triangle, toLocal, normalToLocal, reverse, surfaceBase);
+                    copied = AddSource(triangle, tag, out _);
+                    copiedSources.Add(p.tag, copied);
+                }
+                // Legitimate filter: a source triangle that collapses in this result's space has no fragments worth keeping.
+                if (copied < 0) continue;
+                tag = copied;
+            }
 
             dst.Add(new CsgPolygon(verts, tag, plane));
         }
@@ -439,8 +702,15 @@ public class GreyBooleanResult : GreyPrimitive
         float density = ComputeEffectiveDensity(); // vertices per world meter; 0 = outline vertices only
 
         var polys = new List<CsgPolygon>();
+        // Fragments of curved inputs are emitted as they are, from their source triangles, not regrouped into faces.
+        var curvedPolys = new List<CsgPolygon>();
         foreach (var p in solid.polygons)
         {
+            if (p.tag >= k_SourceBase)
+            {
+                if (_sources[p.tag - k_SourceBase].role != k_HiddenSubjectFace) curvedPolys.Add(p);
+                continue;
+            }
             if (p.tag == k_HiddenSubjectFace || (p.tag >= 0 && p.tag < 6 && activeFaces != null && !activeFaces[p.tag])) continue;
             polys.Add(p);
         }
@@ -475,6 +745,17 @@ public class GreyBooleanResult : GreyPrimitive
             EmitSurface(group, polys, localToWorld, density, uvScale, verts, normals, uvs, slotTris[slot]);
         }
 
+        if (curvedPolys.Count > 0)
+        {
+            using var sharedScope = DictionaryPool<(Vector3, int), int>.Get(out var sharedVertices);
+            foreach (var polygon in curvedPolys)
+            {
+                var source = _sources[polygon.tag - k_SourceBase];
+                int slot = split ? slotForLevel[RoleLevel(source.role, levels)] : 0;
+                EmitCurvedFragment(polygon, source, uvScale, sharedVertices, verts, normals, uvs, slotTris[slot]);
+            }
+        }
+
         // Clear(false) drops the vertex layout, so a UV channel from an earlier bake doesn't stay serialized.
         mesh.Clear(false);
         if (verts.Count > 65535) mesh.indexFormat = IndexFormat.UInt32;
@@ -500,6 +781,66 @@ public class GreyBooleanResult : GreyPrimitive
             if (IsCutLevelTag(tag)) return tag - k_CutLevelBase;
         }
         return 0;
+    }
+
+    // The cut level of a curved input's source triangle, from its role (see GroupLevel).
+    static int RoleLevel(int role, int immediateLevel)
+    {
+        if (role == k_OperatorBodyTag) return immediateLevel;
+        return IsCutLevelTag(role) ? role - k_CutLevelBase : 0;
+    }
+
+    /// <summary>
+    /// Emits one fragment of a curved input as a triangle fan. Each vertex takes its normal, and on a
+    /// Subject surface its UV, from the source triangle by position, so the fragment shades and textures
+    /// like the uncut input. A cut surface is box-projected like every other cut. Vertices are shared
+    /// within one surface of the input.
+    /// </summary>
+    static void EmitCurvedFragment(CsgPolygon polygon, in Source source, float uvScale, Dictionary<(Vector3, int), int> sharedVertices,
+        List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<int> tris)
+    {
+        CsgSourceTriangle t = source.triangle;
+        Vector3 planeNormal = polygon.plane.normal;
+        Vector3 edgeB = t.b - t.a, edgeC = t.c - t.a;
+        // A cutter's faces end up inside-out on the result.
+        bool flipped = Vector3.Dot(Vector3.Cross(edgeB, edgeC), planeNormal) < 0f;
+        bool textured = source.role == k_SubjectBodyTag;
+        float ax = Mathf.Abs(planeNormal.x), ay = Mathf.Abs(planeNormal.y), az = Mathf.Abs(planeNormal.z);
+        // Box-projected fragments share a vertex only when they project along the same axis.
+        int projection = textured ? 3 : ax >= ay && ax >= az ? 0 : ay >= az ? 1 : 2;
+        int shareKey = ((t.surface * 4 + projection) << 1) | (flipped ? 1 : 0);
+
+        double bb = Dot(edgeB, edgeB), bc = Dot(edgeB, edgeC), cc = Dot(edgeC, edgeC);
+        double denominator = bb * cc - bc * bc;
+
+        int count = polygon.verts.Count;
+        Span<int> indices = count <= 32 ? stackalloc int[count] : new int[count];
+        for (int i = 0; i < count; i++)
+        {
+            Vector3 position = polygon.verts[i];
+            if (!sharedVertices.TryGetValue((position, shareKey), out int index))
+            {
+                // Barycentric weights of the position in the source triangle.
+                Vector3 offset = position - t.a;
+                double ob = Dot(offset, edgeB), oc = Dot(offset, edgeC);
+                float weightB = (float)((cc * ob - bc * oc) / denominator);
+                float weightC = (float)((bb * oc - bc * ob) / denominator);
+                float weightA = 1f - weightB - weightC;
+                Vector3 normal = (weightA * t.normalA + weightB * t.normalB + weightC * t.normalC).normalized;
+                index = verts.Count;
+                verts.Add(position);
+                normals.Add(flipped ? -normal : normal);
+                uvs.Add(textured ? weightA * t.uvA + weightB * t.uvB + weightC * t.uvC : BoxProjectUv(position, planeNormal, uvScale));
+                sharedVertices.Add((position, shareKey), index);
+            }
+            indices[i] = index;
+        }
+        for (int k = 1; k + 1 < count; k++)
+        {
+            tris.Add(indices[0]);
+            tris.Add(indices[k]);
+            tris.Add(indices[k + 1]);
+        }
     }
 
     void EmitSurface(List<int> group, List<CsgPolygon> polys, Matrix4x4 localToWorld, float density, float uvScale,

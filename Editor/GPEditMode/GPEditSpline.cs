@@ -15,6 +15,7 @@ static partial class GPEdit
     static int      s_spButton;
     static int      s_spControl;
     static int      s_spUndoGroup;
+    static bool     s_spPersistDeferred; // this drag opened the deferred-persist scope and closes it
 
     static int      s_spVertex;
     static int      s_spSide;
@@ -588,6 +589,12 @@ static partial class GPEdit
         if ((type == EventType.MouseDrag && e.button == s_spButton)
             || type == EventType.KeyDown || type == EventType.KeyUp)
         {
+            // Meshes are persisted once at the end of the drag; Booleans the spline feeds are re-cut in draft meanwhile.
+            if (!s_spPersistDeferred && !GreyPrimitive.IsPersistenceDeferred)
+            {
+                GreyPrimitive.BeginDeferredPersist();
+                s_spPersistDeferred = true;
+            }
             ApplySplineDrag(e.mousePosition);
             // A branch or chamfer press changes nothing until it becomes a drag.
             if ((s_spDrag != SpDrag.Branch || s_spBranch != null) && (s_spDrag != SpDrag.Chamfer || s_spChamferCreated))
@@ -894,6 +901,11 @@ static partial class GPEdit
 
     static void ResetSplineDrag()
     {
+        if (s_spPersistDeferred)
+        {
+            s_spPersistDeferred = false;
+            GreyPrimitive.EndDeferredPersist();
+        }
         s_spDrag = SpDrag.None;
         s_sp = null;
         s_spReshape = null;

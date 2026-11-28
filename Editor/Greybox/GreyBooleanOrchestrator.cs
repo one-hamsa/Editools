@@ -557,6 +557,31 @@ static class GreyBooleanOrchestrator
         RebuildChanged(changed);
     }
 
+    static bool s_followingRoads;
+
+    /// <summary>
+    /// While on, every rebuild of a road re-bakes the Booleans it feeds. Roads rebuild from many places
+    /// (spline, ledge and gap edits, a ledge following its source road), unlike boxes, whose edit paths
+    /// call <see cref="ReBakeFrom"/> themselves. Switched by the Edit Mode Scene View hook (GPEdit).
+    /// </summary>
+    internal static void FollowRoadRebuilds(bool follow)
+    {
+        if (follow == s_followingRoads) return;
+        s_followingRoads = follow;
+        if (follow) GreyPrimitive.Rebuilt += OnPrimitiveRebuilt;
+        else GreyPrimitive.Rebuilt -= OnPrimitiveRebuilt;
+    }
+
+    /// <summary>True when rebuilding this primitive re-bakes the Booleans it feeds without a <see cref="ReBakeFrom"/> call.</summary>
+    internal static bool RebakesOnRebuild(GreyPrimitive primitive) => s_followingRoads && primitive is Greyroad;
+
+    static void OnPrimitiveRebuilt(GreyPrimitive primitive)
+    {
+        // The drag-end pass rebuilds every primitive touched during the drag once, results included, inputs first.
+        if (!(primitive is Greyroad) || GreyPrimitive.IsFlushingDeferredPersist) return;
+        ReBakeFrom(primitive);
+    }
+
     internal static void CollectConsumers(GreyPrimitive input, List<GreyPrimitive> consumers)
     {
         var owner = GreyGeometry.Owner(input);

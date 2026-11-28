@@ -166,11 +166,11 @@ public class GreyPrimitiveEditor : Editor
         EditorUtility.SetDirty(gb);
     }
 
-    // The Boolean field is exposed only on Greybox and Boolean Results (so it can be chained),
-    // keeping Greypipe/Greyroad inspectors clean. Drawn with a Pick button beside it.
+    // The Boolean field is exposed on Greybox, Greyroad (roads and ledges) and Boolean Results (so it
+    // can be chained), keeping the Greypipe inspector clean. Drawn with a Pick button beside it.
     void DrawBooleanRow()
     {
-        if (!(target is Greybox) && !(target is GreyBooleanResult) && !(target is GreyboxCompound)) return;
+        if (!(target is Greybox) && !(target is Greyroad) && !(target is GreyBooleanResult) && !(target is GreyboxCompound)) return;
 
         var subject = GreyBooleanOrchestrator.EditSubject((GreyPrimitive)target);
         var settings = subject == target ? serializedObject : new SerializedObject(subject);
@@ -220,7 +220,8 @@ public class GreyPrimitiveEditor : Editor
                     RecenterGreyboxPivot(gb, rebuild: false);
                 p.RebuildMesh();
                 GreyBooleanOrchestrator.Sync(p);
-                GreyBooleanOrchestrator.ReBakeFrom(p);
+                // A road's rebuild above already re-baked the results that reference it.
+                if (!GreyBooleanOrchestrator.RebakesOnRebuild(p)) GreyBooleanOrchestrator.ReBakeFrom(p);
             }
     }
 
@@ -232,7 +233,8 @@ public class GreyPrimitiveEditor : Editor
         if (prim == null) return;
         prim.RebuildMesh();
         GreyBooleanOrchestrator.Sync(prim);       // reconcile prim's own boolean (a changed/cleared operator)
-        GreyBooleanOrchestrator.ReBakeFrom(prim); // re-bake any result that references prim, up the chain
+        // Re-bake any result that references prim, up the chain. A road's rebuild above already did.
+        if (!GreyBooleanOrchestrator.RebakesOnRebuild(prim)) GreyBooleanOrchestrator.ReBakeFrom(prim);
         if (prim is Greybox gb)
             GreyboxSeamSolver.RebuildSeamPartners(gb);
     }

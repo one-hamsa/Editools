@@ -925,6 +925,45 @@ a cut face's grid no longer matches its neighbours along the box edges.
 The Inspector and Scene View Boolean field on a group member edit the group's operation.
 Existing box-only compound references and legacy hierarchy ownership remain readable.
 
+**Roads and ledges in Booleans.** A Greyroad (a road or a ledge) can be the Operator of any
+Boolean and can be a Subject itself; the Operator field shows on Greyroads in the Inspector and the
+panel. Road with road, ledge with ledge and road with box all work, as do chains.
+- **Solid:** a road's solid is built from its rings (`Greyroad.AddSolidTriangles`), never from its
+  render mesh: all six faces of every stretch between gaps, so hidden faces and gaps still give a
+  closed shape. A Subject road's hidden faces stay unrendered in the result; a gap's caps always
+  show. A Subject road uses the render mesh's subdivision, so an uncut stretch is identical to the
+  road's own mesh; an Operator road uses one quad per face and ring step.
+- **Only the overlap is cut:** only the ring steps whose bounds touch the other input's bounds (plus
+  one step each side) go through the CSG, closed off by internal caps. The rest of a Subject road is
+  added to the result untouched and the internal caps are dropped; the rest of an Operator road is
+  left out. So the cost follows the size of the overlap, not the length of the road. A road inside a
+  compound goes through whole.
+- **Several cuts on one road** (road − A − B ..., each cut a Boolean Result whose Subject is the
+  previous result): the outer result does not read the inner result's solid. It rebuilds the chain
+  from the road (`GreyBooleanResult.ComputeRoadChainSolid`): the ring steps near any Operator of the
+  chain are cut by each Operator in turn, inner Operators' faces are frozen to their cut level as in
+  any chain (so each cut keeps its own material slot), and the rest of the road joins untouched.
+- **Look:** every CSG fragment of a road is traced to its source triangle (tag `k_SourceBase` +
+  index into the result's source table, which also holds the fragment's role: Subject, hidden,
+  Operator or a frozen cut level). Fragments are emitted as they are, with normals interpolated from
+  the road's smooth per-face normals and, on Subject faces, the road's own UVs, so a cut road shades
+  and textures like the uncut one. Cut faces made by a road Operator get the road's smooth normals
+  (inverted) and the usual box-projected UVs and cut material. Source triangles are copied into an
+  outer result's table when results are chained.
+- **Live re-cut:** every `GreyPrimitive.RebuildMesh` raises `GreyPrimitive.Rebuilt`; while the Edit
+  Mode hook is live (`GreyBooleanOrchestrator.FollowRoadRebuilds`, switched by `GPEdit.Subscribe`)
+  a rebuilt road re-bakes the Booleans it feeds. This covers spline, ledge, gap and Link edits and a
+  ledge rebuilt because its source road changed or moved. The drag-end pass of a deferred-persist
+  scope is skipped (it rebuilds the results itself). Spline drags now open a deferred-persist scope
+  like ledge drags, so results are cut in draft during the drag and at full density on release.
+- **Hierarchy:** a Boolean Result made from a ledge takes the ledge's place in `Linked Greyroads`;
+  the folder still counts as that road's ledge folder. A ledge used as an Operator moves under the
+  result and keeps following its source road. Link accepts a click on a Boolean Result as its
+  Subject road.
+- **Limits:** a road that overlaps the other input along most of its length is cut whole and can be
+  slow or exceed the BSP depth limit (logged; the uncut Subject is kept). Width subdivision of an
+  Operator road is not carried into its cut faces.
+
 **Files:**
 - `GPEdit.cs` — toggle state, hotkey, and the `duringSceneGui` dispatch by primitive type
 - `GPEditGreybox.cs` — Greybox sub-element editing: face toggle, edge deform, face normal/skew, extrude

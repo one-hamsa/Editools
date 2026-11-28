@@ -1130,31 +1130,12 @@ public class Greyroad : GreyPrimitive
         // For each side strip we emit a quad strip between ring i and ring i+1, with
         // wN or sN slices across the cross-section edge and (ringCount-1) slices along length.
 
-        if (!HasGaps)
-            EmitPiece(frames, wN, sN, _activeFaces[FaceStartCap], _activeFaces[FaceEndCap], verts, norms, uvs, tris);
-        else
-        {
-            // Each stretch between gaps is built from the same rings as the whole road would be, so
-            // nothing outside a gap moves. The caps facing a gap are always shown.
-            float pieceStart = 0f, max = SegmentCount;
-            float fromArc = frames[0].arcLen, length = frames[ringCount - 1].arcLen - fromArc;
-            for (int i = 0; i <= _gaps.Count; i++)
-            {
-                float pieceEnd = i < _gaps.Count ? _gaps[i].x : max;
-                if (pieceEnd - pieceStart >= MinGapSpan)
-                {
-                    RingFrame[] piece = BuildFrames(density, pieceStart, pieceEnd);
-                    if (piece.Length >= 2)
-                    {
-                        ApplyCornerOffsets(piece, fromArc, length);
-                        bool startCap = pieceStart > 0f || _activeFaces[FaceStartCap];
-                        bool endCap = pieceEnd < max || _activeFaces[FaceEndCap];
-                        EmitPiece(piece, wN, sN, startCap, endCap, verts, norms, uvs, tris);
-                    }
-                }
-                if (i < _gaps.Count) pieceStart = _gaps[i].y;
-            }
-        }
+        var pieces = new List<Piece>(HasGaps ? _gaps.Count + 1 : 1);
+        CollectPieces(frames, density, pieces);
+        // The caps facing a gap are always shown.
+        foreach (var piece in pieces)
+            EmitPiece(piece.frames, wN, sN, piece.startsAtGap || _activeFaces[FaceStartCap],
+                piece.endsAtGap || _activeFaces[FaceEndCap], verts, norms, uvs, tris);
 
         mesh.Clear();
         mesh.SetVertices(verts);
@@ -1162,6 +1143,215 @@ public class Greyroad : GreyPrimitive
         mesh.SetUVs(0, uvs);
         mesh.SetTriangles(tris, 0);
         mesh.RecalculateNormals();
+    }
+
+    /// <summary>One unbroken stretch of the road: the whole road, or the part between two gaps.</summary>
+    struct Piece
+    {
+        public RingFrame[] frames;
+        public bool startsAtGap, endsAtGap;
+    }
+
+    /// <summary>
+    /// The stretches the mesh is made of. Each stretch between gaps is built from the same rings as
+    /// the whole road would be, so nothing outside a gap moves.
+    /// </summary>
+    void CollectPieces(RingFrame[] whole, float density, List<Piece> pieces)
+    {
+        if (!HasGaps)
+        {
+            pieces.Add(new Piece { frames = whole });
+            return;
+        }
+        float pieceStart = 0f, max = SegmentCount;
+        float fromArc = whole[0].arcLen, length = whole[whole.Length - 1].arcLen - fromArc;
+        for (int i = 0; i <= _gaps.Count; i++)
+        {
+            float pieceEnd = i < _gaps.Count ? _gaps[i].x : max;
+            if (pieceEnd - pieceStart >= MinGapSpan)
+            {
+                RingFrame[] frames = BuildFrames(density, pieceStart, pieceEnd);
+                if (frames.Length >= 2)
+                {
+                    ApplyCornerOffsets(frames, fromArc, length);
+                    pieces.Add(new Piece { frames = frames, startsAtGap = pieceStart > 0f, endsAtGap = pieceEnd < max });
+                }
+            }
+            if (i < _gaps.Count) pieceStart = _gaps[i].y;
+        }
+    }
+
+#if UNITY_EDITOR
+    // ─── Boolean solid (editor bake) ────────────────────────────
+
+    /// <summary>
+    /// Adds the road's closed solid as triangles in local space, for a Boolean bake: every face of
+    /// every stretch between gaps, whatever <see cref="ActiveFaces"/> says (a hidden face is marked,
+    /// not left out). With <paramref name="regions"/> (bounds in the space <paramref name="toRegion"/>
+    /// maps local points into; null = no limit) only the ring steps near one of them go to
+    /// <paramref name="inside"/>, closed off by internal caps; the others go to
+    /// <paramref name="outside"/> when given, else are left out. With <paramref name="subdivided"/>
+    /// each face has the render mesh's subdivision, so an uncut stretch matches the road's own mesh;
+    /// otherwise it is one quad per face and ring step.
+    /// </summary>
+    internal void AddSolidTriangles(Matrix4x4 toRegion, List<Bounds> regions, bool subdivided,
+        List<CsgSourceTriangle> inside, List<CsgSourceTriangle> outside)
+    {
+        float density = ComputeEffectiveDensity();
+        RingFrame[] whole = BuildMeshFrames(density);
+        // Legitimate filter: a road without a path (a ledge whose source has none) has no solid.
+        if (whole.Length < 2) return;
+        int wN = subdivided ? ComputeWidthSubdivisions(density) + 1 : 2;
+        int sN = subdivided ? ComputeSideSubdivisions(density) + 1 : 2;
+
+        var pieces = new List<Piece>(HasGaps ? _gaps.Count + 1 : 1);
+        CollectPieces(whole, density, pieces);
+        var verts = new List<Vector3>(whole.Length * 8);
+        var normals = new List<Vector3>(whole.Length * 8);
+        var uvs = new List<Vector2>(whole.Length * 8);
+        var tris = new List<int>(whole.Length * 24);
+        foreach (var piece in pieces)
+        {
+            RingFrame[] frames = piece.frames;
+            int steps = frames.Length - 1;
+            bool[] near = regions != null ? StepsNearRegions(frames, toRegion, regions) : null;
+
+            for (int face = FaceTop; face <= FaceRightSide; face++)
+            {
+                int slices = Mathf.Max(2, face == FaceTop || face == FaceBottom ? wN : sN);
+                verts.Clear(); uvs.Clear(); tris.Clear();
+                EmitFaceStrip(frames, frames.Length, slices, face, verts, normals, uvs, tris);
+                // Normals come from the whole strip, so a stretch cut out of it shades like its neighbours.
+                SmoothNormals(verts, tris, normals);
+                var kind = _activeFaces[face] ? CsgSourceKind.Visible : CsgSourceKind.Hidden;
+                int perStep = (slices - 1) * 6;
+                for (int step = 0; step < steps; step++)
+                {
+                    var target = near == null || near[step] ? inside : outside;
+                    if (target != null) AddSolidTriangles(verts, normals, uvs, tris, step * perStep, perStep, face, kind, target);
+                }
+            }
+
+            // The stretch's own two ends; a cap that faces a gap always shows.
+            var startKind = piece.startsAtGap || _activeFaces[FaceStartCap] ? CsgSourceKind.Visible : CsgSourceKind.Hidden;
+            var endKind = piece.endsAtGap || _activeFaces[FaceEndCap] ? CsgSourceKind.Visible : CsgSourceKind.Hidden;
+            AddSolidCap(frames[0], wN, sN, true, startKind, near == null || near[0] ? inside : outside, verts, normals, uvs, tris);
+            AddSolidCap(frames[steps], wN, sN, false, endKind, near == null || near[steps - 1] ? inside : outside, verts, normals, uvs, tris);
+            if (near == null) continue;
+            // Where the part near the region begins or ends inside the stretch, an internal cap closes it.
+            for (int ring = 1; ring < steps; ring++)
+                if (near[ring - 1] != near[ring])
+                    AddSolidCap(frames[ring], wN, sN, near[ring], CsgSourceKind.InternalCap, inside, verts, normals, uvs, tris);
+        }
+    }
+
+    /// <summary>
+    /// The ring steps of a stretch whose bounds touch one of the regions, plus one step on each side so
+    /// the internal caps stay clear of whatever fills the regions.
+    /// </summary>
+    bool[] StepsNearRegions(RingFrame[] frames, Matrix4x4 toRegion, List<Bounds> regions)
+    {
+        int steps = frames.Length - 1;
+        var ringBounds = new Bounds[frames.Length];
+        for (int i = 0; i < frames.Length; i++)
+        {
+            RingCorners(frames[i], out Vector3 leftBottom, out Vector3 rightBottom, out Vector3 leftTop, out Vector3 rightTop);
+            var bounds = new Bounds(toRegion.MultiplyPoint3x4(leftBottom), Vector3.zero);
+            bounds.Encapsulate(toRegion.MultiplyPoint3x4(rightBottom));
+            bounds.Encapsulate(toRegion.MultiplyPoint3x4(leftTop));
+            bounds.Encapsulate(toRegion.MultiplyPoint3x4(rightTop));
+            ringBounds[i] = bounds;
+        }
+        var touching = new bool[steps];
+        foreach (Bounds given in regions)
+        {
+            Bounds region = given;
+            region.Expand(region.size.magnitude * 0.002f + 0.0004f);
+            for (int step = 0; step < steps; step++)
+            {
+                if (touching[step]) continue;
+                Bounds bounds = ringBounds[step];
+                bounds.Encapsulate(ringBounds[step + 1]);
+                touching[step] = bounds.Intersects(region);
+            }
+        }
+        var near = new bool[steps];
+        for (int step = 0; step < steps; step++)
+            near[step] = touching[step] || (step > 0 && touching[step - 1]) || (step < steps - 1 && touching[step + 1]);
+        return near;
+    }
+
+    /// <summary>Bounds of the road's solid in the space <paramref name="toSpace"/> maps local points into. False when the road has no path.</summary>
+    internal bool TryGetSolidBounds(Matrix4x4 toSpace, out Bounds bounds)
+    {
+        bounds = default;
+        RingFrame[] frames = BuildMeshFrames(ComputeEffectiveDensity());
+        if (frames.Length < 2) return false;
+        for (int i = 0; i < frames.Length; i++)
+        {
+            RingCorners(frames[i], out Vector3 leftBottom, out Vector3 rightBottom, out Vector3 leftTop, out Vector3 rightTop);
+            if (i == 0) bounds = new Bounds(toSpace.MultiplyPoint3x4(leftBottom), Vector3.zero);
+            else bounds.Encapsulate(toSpace.MultiplyPoint3x4(leftBottom));
+            bounds.Encapsulate(toSpace.MultiplyPoint3x4(rightBottom));
+            bounds.Encapsulate(toSpace.MultiplyPoint3x4(leftTop));
+            bounds.Encapsulate(toSpace.MultiplyPoint3x4(rightTop));
+        }
+        return true;
+    }
+
+    void AddSolidCap(in RingFrame frame, int wN, int sN, bool isStart, CsgSourceKind kind, List<CsgSourceTriangle> target,
+        List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<int> tris)
+    {
+        if (target == null) return;
+        verts.Clear(); uvs.Clear(); tris.Clear();
+        EmitCapQuad(frame, wN, sN, isStart, verts, normals, uvs, tris);
+        SmoothNormals(verts, tris, normals);
+        AddSolidTriangles(verts, normals, uvs, tris, 0, tris.Count, isStart ? FaceStartCap : FaceEndCap, kind, target);
+    }
+
+    static void AddSolidTriangles(List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<int> tris,
+        int first, int count, int face, CsgSourceKind kind, List<CsgSourceTriangle> target)
+    {
+        for (int i = first; i < first + count; i += 3)
+        {
+            int a = tris[i], b = tris[i + 1], c = tris[i + 2];
+            target.Add(new CsgSourceTriangle
+            {
+                a = verts[a], b = verts[b], c = verts[c],
+                normalA = normals[a], normalB = normals[b], normalC = normals[c],
+                uvA = uvs[a], uvB = uvs[b], uvC = uvs[c],
+                surface = face,
+                kind = kind,
+            });
+        }
+    }
+
+    /// <summary>Replaces <paramref name="normals"/> with each vertex's area-weighted average of its triangles' normals.</summary>
+    static void SmoothNormals(List<Vector3> verts, List<int> tris, List<Vector3> normals)
+    {
+        normals.Clear();
+        for (int i = 0; i < verts.Count; i++) normals.Add(Vector3.zero);
+        for (int i = 0; i < tris.Count; i += 3)
+        {
+            int a = tris[i], b = tris[i + 1], c = tris[i + 2];
+            Vector3 normal = Vector3.Cross(verts[b] - verts[a], verts[c] - verts[a]);
+            normals[a] += normal;
+            normals[b] += normal;
+            normals[c] += normal;
+        }
+        for (int i = 0; i < normals.Count; i++) normals[i] = normals[i].normalized;
+    }
+#endif
+
+    /// <summary>The four corners of a ring's cross-section in local space, with the corner offsets.</summary>
+    void RingCorners(in RingFrame f, out Vector3 leftBottom, out Vector3 rightBottom, out Vector3 leftTop, out Vector3 rightTop)
+    {
+        Vector3 halfRight = f.right * (_baseWidth * f.halfWidth);
+        Vector3 drop = f.up * -(_baseHeight * f.halfHeight * 2f);
+        leftBottom  = f.position - halfRight + drop + f.leftBottomOffset;
+        rightBottom = f.position + halfRight + drop + f.rightBottomOffset;
+        leftTop     = f.position - halfRight + f.leftTopOffset;
+        rightTop    = f.position + halfRight + f.rightTopOffset;
     }
 
     /// <summary>The faces of one unbroken stretch of the road, with its caps when asked for.</summary>

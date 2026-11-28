@@ -112,6 +112,28 @@ sealed class CsgPlane
     }
 }
 
+/// <summary>How a triangle of a curved Boolean input takes part in the bake.</summary>
+enum CsgSourceKind
+{
+    Visible,
+    Hidden,      // part of the solid, never rendered (a face the input hides)
+    InternalCap, // closes the part of the input that takes part in the CSG; not a surface of the input
+}
+
+/// <summary>
+/// One triangle of a curved Boolean input (a Greyroad), with the vertex data its CSG fragments are
+/// rendered with. A curved surface has no single frame to rebuild it in, as a box face has, so each
+/// fragment takes its normals and UVs from its source triangle by position.
+/// </summary>
+struct CsgSourceTriangle
+{
+    public Vector3 a, b, c;
+    public Vector3 normalA, normalB, normalC;
+    public Vector2 uvA, uvB, uvC;
+    public int surface; // triangles with the same value form one smooth surface of the input
+    public CsgSourceKind kind;
+}
+
 /// <summary>Convex polygon with a source <see cref="tag"/> (Subject face index 0..5, or Operator).</summary>
 sealed class CsgPolygon
 {

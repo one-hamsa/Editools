@@ -185,7 +185,7 @@ class GPWindowOverlay : Overlay
             EditorGUILayout.LabelField(Selection.count > 1 ? "Active Object Properties" : "Object Properties", s_header);
             DrawProperties(gp);
 
-            if (gp is Greybox || gp is GreyBooleanResult || gp is GreyboxCompound)
+            if (gp is Greybox || gp is Greyroad || gp is GreyBooleanResult || gp is GreyboxCompound)
             {
                 EditorGUILayout.LabelField("Boolean", s_header);
                 DrawBooleanFunctions(gp);

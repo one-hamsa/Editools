@@ -115,6 +115,7 @@ static partial class GPEdit
             Selection.selectionChanged += CancelPrimitiveClick;
             Undo.undoRedoPerformed += CancelPrimitiveClick;
             Undo.undoRedoPerformed += RebuildStaleSelectedGreyboxes;
+            GreyBooleanOrchestrator.FollowRoadRebuilds(true);
         }
     }
 
@@ -136,6 +137,7 @@ static partial class GPEdit
             Selection.selectionChanged -= CancelPrimitiveClick;
             Undo.undoRedoPerformed -= CancelPrimitiveClick;
             Undo.undoRedoPerformed -= RebuildStaleSelectedGreyboxes;
+            GreyBooleanOrchestrator.FollowRoadRebuilds(false);
             CancelPrimitiveClick();
         }
     }

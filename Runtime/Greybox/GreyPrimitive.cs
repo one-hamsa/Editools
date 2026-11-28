@@ -264,6 +264,9 @@ public abstract class GreyPrimitive : MonoBehaviour
         if (!s_deferPersist) PersistBakedMeshes();
 #endif
         OnAfterRebuild();
+#if UNITY_EDITOR
+        Rebuilt?.Invoke(this);
+#endif
     }
 
 #if UNITY_EDITOR
@@ -466,6 +469,20 @@ public abstract class GreyPrimitive : MonoBehaviour
     public static bool IsPersistenceDeferred => s_deferPersist;
 
     /// <summary>
+    /// Raised at the end of every <see cref="RebuildMesh"/>, after <see cref="OnAfterRebuild"/>. Editor
+    /// code subscribes to follow rebuilds it does not start itself (a ledge rebuilt by its source road).
+    /// </summary>
+    public static event System.Action<GreyPrimitive> Rebuilt;
+
+    static bool s_flushingDeferredPersist;
+
+    /// <summary>
+    /// True while <see cref="EndDeferredPersist"/> rebuilds the primitives touched during the scope. It
+    /// rebuilds each of them once, inputs first, so a <see cref="Rebuilt"/> handler must not start more rebuilds.
+    /// </summary>
+    public static bool IsFlushingDeferredPersist => s_flushingDeferredPersist;
+
+    /// <summary>
     /// When set, types that opt in (<see cref="UsesDraftDensity"/>) are meshed without subdivision
     /// while persistence is deferred, i.e. during an edit drag. Set from Editools Settings.
     /// </summary>
@@ -490,8 +507,16 @@ public abstract class GreyPrimitive : MonoBehaviour
     {
         s_deferPersist = false;
         var done = new HashSet<GreyPrimitive>();
-        foreach (var gp in s_deferredPersist) RebuildDeferred(gp, done);
-        s_deferredPersist.Clear();
+        s_flushingDeferredPersist = true;
+        try
+        {
+            foreach (var gp in s_deferredPersist) RebuildDeferred(gp, done);
+        }
+        finally
+        {
+            s_flushingDeferredPersist = false;
+            s_deferredPersist.Clear();
+        }
     }
 
     // Inputs first: a compound combines its parts' finished meshes and a Boolean Result reads its

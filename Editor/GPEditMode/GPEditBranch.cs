@@ -260,8 +260,13 @@ static partial class GPEdit
         s_linkTarget = null;
         s_linkIgnore[0] = s_linkRoad.gameObject;
         var picked = HandleUtility.PickGameObject(mouse, false, s_linkIgnore);
-        // Legitimate filter: nothing, or something other than a road, under the cursor.
-        if (picked == null || !picked.TryGetComponent<Greyroad>(out var target)) return;
+        // Legitimate filter: nothing under the cursor.
+        if (picked == null) return;
+        // A road that is cut by a Boolean is drawn by its Boolean Result; the click on the result means that road.
+        GreyPrimitive primitive = picked.GetComponent<GreyPrimitive>();
+        while (primitive is GreyBooleanResult result) primitive = result.Subject;
+        // Legitimate filter: something other than a road under the cursor.
+        if (!(primitive is Greyroad target)) return;
         // A ledge follows its source, and a road linked to this one would form a loop.
         if (target.IsLedge || target.AnchorSource(false) == s_linkRoad || target.AnchorSource(true) == s_linkRoad) return;
         if (!NearestOnRoadTop(target, LinkVertexWorld(), out s_linkParam, out s_linkOffset, out s_linkPoint)) return;
