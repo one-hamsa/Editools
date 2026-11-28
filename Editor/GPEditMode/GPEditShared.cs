@@ -18,7 +18,8 @@ static class GPEditShared
 
     public const float HoverPx  = 10f;  // edges / spline / vertices
     public const float HandlePx = 18f;  // face-center dot handles
-    public const float CornerPx = 12f;  // box and ledge corner handles
+    // The hovered corner dot is drawn 0.05 of the handle size (80 px) to each side: about 4 px, 5.7 px to its tip.
+    public const float CornerPx = 5f;   // box and ledge corner handles
     public const float DragStartPx = 3f; // cursor travel that turns a press into a drag
 
     // ─── Edit gizmo colors ──────────────────────────────────────
