@@ -35,7 +35,7 @@ public class Greypipe : GreyPrimitive
 
     [SerializeField]
     [Tooltip("Multiplier for ring density along the pipe's length. At 1 a ring step is about as long as a " +
-             "box cell at the same density, in world units. Bends add rings whatever the density.")]
+             "box cell at the same density, in world units. Bends add rings whatever the density, also scaled by this.")]
     float _lengthSubdivMultiplier = 1f;
 
     [SerializeField]
@@ -612,13 +612,13 @@ public class Greypipe : GreyPrimitive
 
     // Samples of a segment's world length table.
     const int k_LengthSamples = 32;
-    // One ring step per this many degrees a segment turns, whatever the density.
+    // One ring step per this many degrees a segment turns at length multiplier 1, whatever the density.
     const float k_DegreesPerRingStep = 15f;
 
     /// <summary>
-    /// Rings along the spline. A segment gets one ring step per world unit of its length at density 1
-    /// (times the length multiplier), and one per <see cref="k_DegreesPerRingStep"/> degrees it turns at
-    /// least; a density of 0 leaves only those. The rings of a segment are evenly spaced by world distance.
+    /// Rings along the spline. A segment gets one ring step per world unit of its length at density 1,
+    /// and one per <see cref="k_DegreesPerRingStep"/> degrees it turns at least, both times the length
+    /// multiplier; a density of 0 leaves only the bend rings. The rings of a segment are evenly spaced by world distance.
     /// </summary>
     List<SplineSample> SampleSpline(float density)
     {
@@ -646,7 +646,7 @@ public class Greypipe : GreyPrimitive
             float segWorldLen = worldLen[k_LengthSamples];
             float turning = Vector3.Angle(p1 - p0, p2 - p1) + Vector3.Angle(p2 - p1, p3 - p2);
             int steps = Mathf.Clamp(
-                Mathf.Max(Segments(segWorldLen, density * lengthMultiplier), Mathf.CeilToInt(turning / k_DegreesPerRingStep)), 1, 4096);
+                Mathf.Max(Segments(segWorldLen, density * lengthMultiplier), Mathf.CeilToInt(turning * lengthMultiplier / k_DegreesPerRingStep)), 1, 4096);
 
             int cursor = 0;
             int startStep = (seg == 0) ? 0 : 1;

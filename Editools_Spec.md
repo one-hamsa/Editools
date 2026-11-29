@@ -609,7 +609,8 @@ Lengths are world lengths, so the object's scale counts.
 
 - **Greyroad, along the path:** each spline segment gets Segments(world length of the segment,
   density x Length multiplier) ring steps, and one per 5 degrees it turns (bend plus banking
-  change) at least, so a density of 0 leaves only the rings the bends need.
+  change) at least, times the Length multiplier, so a density of 0 leaves only the rings the
+  bends need.
 - **Greyroad, across:** the top / bottom faces and the side faces each get Segments(mean world
   length of that face's cross-section edges over the rings, density x Width or Side multiplier).
   The mean includes the per-vertex width / height multipliers and the corner offsets. Roads and
@@ -618,7 +619,7 @@ Lengths are world lengths, so the object's scale counts.
   ring spacing is the source's, not its own. Rings of its own would not line up with the
   source's on a bend and would open gaps between the two meshes.
 - **Greypipe, along the path:** as a road, with one ring step per 15 degrees of turning at
-  least. The rings of a segment are evenly spaced by world distance.
+  least, times the Length multiplier. The rings of a segment are evenly spaced by world distance.
 - **Greypipe, around:** Segments(world circumference over the covered arc, density x Girth
   multiplier) sides, from the mean girth over the vertices and the object's mean scale, and never
   fewer than the pipe needs to look round (`Greypipe.RoundnessSides`: 4 sides at girth 0.3, 8

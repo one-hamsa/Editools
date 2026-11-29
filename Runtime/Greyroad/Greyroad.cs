@@ -72,7 +72,7 @@ public class Greyroad : GreyPrimitive
 
     [SerializeField]
     [Tooltip("Multiplier for ring density along the road's length. At 1 a ring step is about as long as a " +
-             "box cell at the same density, in world units. Bends add rings whatever the density.")]
+             "box cell at the same density, in world units. Bends add rings whatever the density, also scaled by this.")]
     float _lengthSubdivMultiplier = 1f;
 
     [SerializeField]
@@ -2019,7 +2019,7 @@ public class Greyroad : GreyPrimitive
             // evenly, with one per 10 degrees of turning at least.
             int steps = draft ? Mathf.Clamp(Mathf.CeilToInt(turning / 10f), 2, 4096)
                 : ringSpacing > 0f ? Mathf.Clamp(Mathf.CeilToInt(Mathf.Max(segWorldLen / ringSpacing, turning / 10f)), 1, 4096)
-                : Mathf.Clamp(Mathf.Max(Segments(segWorldLen, density * lengthMultiplier), Mathf.CeilToInt(turning / 5f)), 1, 4096);
+                : Mathf.Clamp(Mathf.Max(Segments(segWorldLen, density * lengthMultiplier), Mathf.CeilToInt(turning * lengthMultiplier / 5f)), 1, 4096);
             float uFrom = seg == firstSeg ? Mathf.Clamp01(from - seg) : 0f;
             float uTo = seg == lastSeg ? Mathf.Clamp01(to - seg) : 1f;
             // Range ends first and last; between them only the whole road's own ring positions.
