@@ -1729,8 +1729,8 @@ public class Greypipe : GreyPrimitive
 
     /// <summary>
     /// Rings along the spline. A segment gets one ring step per world unit of its length at density 1,
-    /// and one per <see cref="k_DegreesPerRingStep"/> degrees it turns at least, both times the length
-    /// multiplier; a density of 0 leaves only the bend rings. The rings of a segment are evenly spaced by world distance.
+    /// plus one per <see cref="k_DegreesPerRingStep"/> degrees it turns, placed where it turns, both times
+    /// the length multiplier; a density of 0 leaves only the bend rings.
     /// </summary>
     List<SplineSample> SampleSpline(float density)
     {
@@ -1738,8 +1738,12 @@ public class Greypipe : GreyPrimitive
         var samples = new List<SplineSample>(segCount * 8 + 1);
         Matrix4x4 toWorld = transform.localToWorldMatrix;
         float lengthMultiplier = Mathf.Max(0.1f, _lengthSubdivMultiplier) * GetManagerLengthMultiplier();
-        // World distance from the segment's start to each sample of its Bezier parameter.
-        var worldLen = new float[k_LengthSamples + 1];
+        float stepsPerUnit = density * lengthMultiplier;
+        float stepsPerDegree = lengthMultiplier / k_DegreesPerRingStep;
+        // Cumulative ring steps from the segment's start to each sample of its Bezier parameter: length
+        // steps by world distance, plus turning steps where the segment bends. A straight stretch is
+        // divided by its length alone.
+        var stepsAt = new float[k_LengthSamples + 1];
 
         for (int seg = 0; seg < segCount; seg++)
         {
@@ -1748,28 +1752,30 @@ public class Greypipe : GreyPrimitive
 
             GetSegmentControlPoints(seg, out Vector3 p0, out Vector3 p1, out Vector3 p2, out Vector3 p3);
 
-            Vector3 prev = p0;
+            Vector3 prev = p0, prevDelta = Vector3.zero;
             for (int k = 1; k <= k_LengthSamples; k++)
             {
                 Vector3 pos = EvaluateBezier(p0, p1, p2, p3, k / (float)k_LengthSamples);
-                worldLen[k] = worldLen[k - 1] + toWorld.MultiplyVector(pos - prev).magnitude;
+                Vector3 delta = pos - prev;
+                float turn = k > 1 ? Vector3.Angle(prevDelta, delta) : 0f;
+                stepsAt[k] = stepsAt[k - 1] + toWorld.MultiplyVector(delta).magnitude * stepsPerUnit + turn * stepsPerDegree;
                 prev = pos;
+                prevDelta = delta;
             }
-            float segWorldLen = worldLen[k_LengthSamples];
-            float turning = Vector3.Angle(p1 - p0, p2 - p1) + Vector3.Angle(p2 - p1, p3 - p2);
-            int steps = Mathf.Clamp(
-                Mathf.Max(Segments(segWorldLen, density * lengthMultiplier), Mathf.CeilToInt(turning * lengthMultiplier / k_DegreesPerRingStep)), 1, 4096);
+            float totalSteps = stepsAt[k_LengthSamples];
+            int steps = Mathf.Clamp(Mathf.RoundToInt(totalSteps), 1, 4096);
 
             int cursor = 0;
             int startStep = (seg == 0) ? 0 : 1;
             for (int i = startStep; i <= steps; i++)
             {
-                // The Bezier parameter at the ring's share of the segment's world length.
-                float target = segWorldLen * i / steps;
-                while (cursor < k_LengthSamples - 1 && worldLen[cursor + 1] < target) cursor++;
-                float span = worldLen[cursor + 1] - worldLen[cursor];
+                // The Bezier parameter where the ring steps reach the ring's share of the segment's total.
+                float target = totalSteps * i / steps;
+                while (cursor < k_LengthSamples - 1 && stepsAt[cursor + 1] < target) cursor++;
+                float span = stepsAt[cursor + 1] - stepsAt[cursor];
                 float t = i == 0 ? 0f : i == steps ? 1f
-                    : (cursor + (span > 1e-6f ? Mathf.Clamp01((target - worldLen[cursor]) / span) : 0f)) / k_LengthSamples;
+                    : totalSteps < 1e-6f ? i / (float)steps
+                    : (cursor + (span > 1e-9f ? Mathf.Clamp01((target - stepsAt[cursor]) / span) : 0f)) / k_LengthSamples;
                 samples.Add(new SplineSample
                 {
                     position = EvaluateBezier(p0, p1, p2, p3, t),

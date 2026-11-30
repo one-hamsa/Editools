@@ -1888,7 +1888,8 @@ public class Greyroad : GreyPrimitive
     /// length). The interior rings are the ones the whole road gets, so a partial range lines up
     /// with the full road; exact samples are added at <paramref name="from"/> and <paramref name="to"/>.
     /// A segment gets one ring step per world unit of its length at density 1 (times the length
-    /// multiplier), and one per 5 degrees it turns at least; a density of 0 leaves only those.
+    /// multiplier), plus one per 5 degrees it turns, placed where it turns; a density of 0 leaves only
+    /// the turning ones.
     /// </summary>
     List<SplineSample> SampleSpline(float density, float from, float to, bool draft = false, float ringSpacing = 0f)
     {
@@ -1927,6 +1928,8 @@ public class Greyroad : GreyPrimitive
         const int lutPerSeg = 64;
         var lutLen = new float[segCount * lutPerSeg + 1];
         var lutG   = new float[segCount * lutPerSeg + 1];
+        var lutPos = new Vector3[segCount * lutPerSeg + 1];
+        var lutWorldLen = new float[segCount * lutPerSeg + 1];
         var vertexLen = new float[vertCount];
         // Cumulative distance to each control point in world units: what the ring count is measured on.
         var vertexWorldLen = new float[vertCount];
@@ -1949,6 +1952,8 @@ public class Greyroad : GreyPrimitive
                 }
                 lutLen[w] = accum;
                 lutG[w]   = seg + t;
+                lutPos[w] = pos;
+                lutWorldLen[w] = accumWorld;
                 prev = pos;
                 w++;
             }
@@ -1986,6 +1991,12 @@ public class Greyroad : GreyPrimitive
         ComputeMonotoneTangents(bankVals,   vertexLen, bankTan,   smoothing);
 
         float lengthMultiplier = Mathf.Max(0.1f, _lengthSubdivMultiplier) * GetManagerLengthMultiplier();
+        // Ring steps per world unit and per degree of turning. A draft keeps only the rings the bends need.
+        float stepsPerUnit = draft ? 0f : ringSpacing > 0f ? 1f / ringSpacing : density * lengthMultiplier;
+        float stepsPerDegree = draft || ringSpacing > 0f ? 1f / 10f : lengthMultiplier / 5f;
+        int minSteps = draft ? 2 : 1;
+        // Cumulative ring steps from the segment's start to each of its length-table points.
+        var stepsAt = new float[lutPerSeg + 1];
         int cursor = 0;
         int firstSeg = Mathf.Clamp(Mathf.FloorToInt(from), 0, segCount - 1);
         int lastSeg = Mathf.Clamp(Mathf.CeilToInt(to) - 1, firstSeg, segCount - 1);
@@ -1993,21 +2004,39 @@ public class Greyroad : GreyPrimitive
         {
             float segLen = vertexLen[seg + 1] - vertexLen[seg];
             if (segLen < 1e-6f) continue;
-            Vector3 a = ctrl1[seg] - ctrl0[seg], b = ctrl2[seg] - ctrl1[seg], c = ctrl3[seg] - ctrl2[seg];
-            float turning = Vector3.Angle(a, b) + Vector3.Angle(b, c);
-            turning += Mathf.Abs(bankVals[seg + 1] - bankVals[seg]);
-            float segWorldLen = vertexWorldLen[seg + 1] - vertexWorldLen[seg];
-            // A draft keeps only the rings the bends need. A ring spacing (world units) spaces the rings
-            // evenly, with one per 10 degrees of turning at least.
-            int steps = draft ? Mathf.Clamp(Mathf.CeilToInt(turning / 10f), 2, 4096)
-                : ringSpacing > 0f ? Mathf.Clamp(Mathf.CeilToInt(Mathf.Max(segWorldLen / ringSpacing, turning / 10f)), 1, 4096)
-                : Mathf.Clamp(Mathf.Max(Segments(segWorldLen, density * lengthMultiplier), Mathf.CeilToInt(turning * lengthMultiplier / 5f)), 1, 4096);
+            // Rings go where they are needed: length steps spaced evenly by world distance, plus turning
+            // steps where the path bends or banks. A straight stretch is divided by its length alone.
+            int k0 = seg * lutPerSeg;
+            float bankPerLength = Mathf.Abs(bankVals[seg + 1] - bankVals[seg]) / segLen;
+            stepsAt[0] = 0f;
+            for (int k = 1; k <= lutPerSeg; k++)
+            {
+                float turn = k > 1 ? Vector3.Angle(lutPos[k0 + k - 1] - lutPos[k0 + k - 2], lutPos[k0 + k] - lutPos[k0 + k - 1]) : 0f;
+                turn += bankPerLength * (lutLen[k0 + k] - lutLen[k0 + k - 1]);
+                stepsAt[k] = stepsAt[k - 1] + (lutWorldLen[k0 + k] - lutWorldLen[k0 + k - 1]) * stepsPerUnit + turn * stepsPerDegree;
+            }
+            float totalSteps = stepsAt[lutPerSeg];
+            int steps = Mathf.Clamp(Mathf.RoundToInt(totalSteps), minSteps, 4096);
+            int stepCursor = 0;
+
+            // Fraction of the segment's length where ring step number `ring` falls.
+            float RingFraction(int ring)
+            {
+                if (totalSteps < 1e-6f) return ring / (float)steps;
+                float target = ring * totalSteps / steps;
+                while (stepCursor < lutPerSeg - 1 && stepsAt[stepCursor + 1] < target) stepCursor++;
+                float span = stepsAt[stepCursor + 1] - stepsAt[stepCursor];
+                float frac = span > 1e-9f ? Mathf.Clamp01((target - stepsAt[stepCursor]) / span) : 0f;
+                float length = Mathf.Lerp(lutLen[k0 + stepCursor], lutLen[k0 + stepCursor + 1], frac);
+                return Mathf.Clamp01((length - vertexLen[seg]) / segLen);
+            }
+
             float uFrom = seg == firstSeg ? Mathf.Clamp01(from - seg) : 0f;
             float uTo = seg == lastSeg ? Mathf.Clamp01(to - seg) : 1f;
             // Range ends first and last; between them only the whole road's own ring positions.
             for (int r = samples.Count == 0 ? 0 : 1; r <= steps; r++)
             {
-                float u = r == 0 ? uFrom : r == steps ? uTo : r / (float)steps;
+                float u = r == 0 ? uFrom : r == steps ? uTo : RingFraction(r);
                 if (r > 0 && r < steps && (u <= uFrom + 1e-5f || u >= uTo - 1e-5f)) continue;
                 float target = Mathf.Lerp(vertexLen[seg], vertexLen[seg + 1], u);
                 while (cursor < lutN - 2 && lutLen[cursor + 1] < target) cursor++;
