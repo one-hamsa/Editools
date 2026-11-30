@@ -482,6 +482,9 @@ sealed class CsgCutter
         for (int i = 0; i < faces.Count; i++) faces[i].Flip();
         faces = tree.ClipPolygons(faces);
         for (int i = 0; i < faces.Count; i++) faces[i].Flip();
+        // XXX: the BSP clip keeps cutter faces outside the subject when the cutter is not closed or the subject
+        // holds near-zero-area slivers from an earlier cut. The winding number does not depend on those planes.
+        faces.RemoveAll(face => WindingNumber(subject, Centroid(face)) < InsideWinding);
         tree.Build(faces);
         tree.Invert();
 
@@ -496,5 +499,36 @@ sealed class CsgCutter
         var result = new List<CsgPolygon>();
         tree.AllPolygons(result);
         return result;
+    }
+
+    // Winding number a cutter face's centre must reach to lie in the subject: 1 inside, 0.5 on its surface, 0 outside.
+    const double InsideWinding = 0.25;
+
+    static Vector3 Centroid(CsgPolygon polygon)
+    {
+        Vector3 sum = Vector3.zero;
+        foreach (var vertex in polygon.verts) sum += vertex;
+        return sum / polygon.verts.Count;
+    }
+
+    /// <summary>Generalized winding number of a closed outward-facing polygon set around a point.</summary>
+    static double WindingNumber(List<CsgPolygon> polygons, Vector3 point)
+    {
+        double solidAngle = 0;
+        foreach (var polygon in polygons)
+        {
+            var verts = polygon.verts;
+            Vector3 a = verts[0] - point;
+            double la = a.magnitude;
+            for (int i = 1; i + 1 < verts.Count; i++)
+            {
+                Vector3 b = verts[i] - point, c = verts[i + 1] - point;
+                double lb = b.magnitude, lc = c.magnitude;
+                double det = Vector3.Dot(a, Vector3.Cross(b, c));
+                double div = la * lb * lc + Vector3.Dot(a, b) * lc + Vector3.Dot(b, c) * la + Vector3.Dot(c, a) * lb;
+                solidAngle += 2.0 * System.Math.Atan2(det, div);
+            }
+        }
+        return solidAngle / (4.0 * System.Math.PI);
     }
 }

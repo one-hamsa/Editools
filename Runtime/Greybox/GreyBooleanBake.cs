@@ -645,7 +645,7 @@ sealed class GreyBooleanBake
     }
 
     void AddBoxPolygons(List<CsgPolygon> dst, Vector3[] corners, int faceTagBase, bool uniformTag = false,
-        bool[] visibility = null)
+        bool[] visibility = null, bool positionDiagonal = false)
     {
         // A reflected transform or reparented corner array must still describe an outward solid.
         float volume = 0f;
@@ -667,9 +667,27 @@ sealed class GreyBooleanBake
             Vector3 q3 = corners[s_faceCorners[face, 3]];
             int tag = uniformTag ? faceTagBase : faceTagBase + face;
             if (visibility != null && !visibility[face]) tag = k_HiddenSubjectFace;
+            if (positionDiagonal && UsesOtherDiagonal(q0, q1, q2, q3))
+                (q0, q1, q2, q3) = (q1, q2, q3, q0);
             AddTriangle(dst, q0, reverse ? q2 : q1, reverse ? q1 : q2, tag);
             AddTriangle(dst, q0, reverse ? q3 : q2, reverse ? q2 : q3, tag);
         }
+    }
+
+    // Generic direction: two distinct corners almost never project to the same value on it.
+    static readonly Vector3 k_DiagonalOrder = new Vector3(1f, 1.6180339f, 2.4142136f);
+
+    /// <summary>
+    /// True when a quad's diagonal is q1-q3 rather than q0-q2, chosen from corner positions only: the diagonal
+    /// through the corner lowest along <see cref="k_DiagonalOrder"/>. Two linked boxes list their shared face
+    /// with different corner indices, so splitting by index can give them different diagonals; on a non-planar
+    /// face that leaves a thin gap between the two solids, which a union keeps as faces inside the result.
+    /// </summary>
+    static bool UsesOtherDiagonal(Vector3 q0, Vector3 q1, Vector3 q2, Vector3 q3)
+    {
+        float d0 = Vector3.Dot(q0, k_DiagonalOrder), d1 = Vector3.Dot(q1, k_DiagonalOrder);
+        float d2 = Vector3.Dot(q2, k_DiagonalOrder), d3 = Vector3.Dot(q3, k_DiagonalOrder);
+        return Mathf.Min(d1, d3) < Mathf.Min(d0, d2);
     }
 
     void AddMeshPolygons(List<CsgPolygon> dst, GreyPrimitive src, int tag, int levelOffset = 0)
@@ -736,8 +754,11 @@ sealed class GreyBooleanBake
                 var corners = ToLocal(box.transform, box.Corners);
                 partFrames[i] = corners;
                 AddBoxPolygons(polygons, corners, partFaceBase + i * 6,
-                    visibility: tag == k_SubjectBodyTag ? box.VisibleFaces : null);
+                    visibility: tag == k_SubjectBodyTag ? box.VisibleFaces : null, positionDiagonal: true);
             }
+            else if (part is Greybox partBox && !part.IsBooleanSolid)
+                AddBoxPolygons(polygons, ToLocal(partBox.transform, partBox.Corners), tag, uniformTag: true,
+                    visibility: tag == k_SubjectBodyTag ? partBox.VisibleFaces : null, positionDiagonal: true);
             else
                 AddMeshPolygons(polygons, part, tag, levelOffset);
             solid = CsgSolid.Union(solid, new CsgSolid(polygons));
@@ -1542,14 +1563,16 @@ sealed class GreyBooleanBake
     {
         Vector3[] corners = null;
         int face = 0;
+        // Compound parts are split along their position diagonal (see AddCompoundPolygons).
+        bool part = false;
         if (tag >= 0 && tag < 6) { corners = _subjLocal; face = tag; }
         else if (tag >= k_OperatorFaceBase && tag < k_OperatorFaceBase + 6) { corners = _opLocal; face = tag - k_OperatorFaceBase; }
         else if (tag >= k_SubjectPartFaceBase && tag < k_SubjectPartFaceBase + k_PartFaceRange)
-            corners = PartCorners(_subjPartLocal, tag - k_SubjectPartFaceBase, out face);
+        { corners = PartCorners(_subjPartLocal, tag - k_SubjectPartFaceBase, out face); part = true; }
         else if (tag >= k_OperatorPartFaceBase && tag < k_OperatorPartFaceBase + k_PartFaceRange)
-            corners = PartCorners(_opPartLocal, tag - k_OperatorPartFaceBase, out face);
+        { corners = PartCorners(_opPartLocal, tag - k_OperatorPartFaceBase, out face); part = true; }
         if (corners == null) { frame = default; return false; }
-        return FaceFrame.TryCreate(corners, face, out frame);
+        return FaceFrame.TryCreate(corners, face, part, out frame);
     }
 
     static Vector3[] PartCorners(Vector3[][] parts, int partFace, out int face)
@@ -1573,45 +1596,61 @@ sealed class GreyBooleanBake
 
     /// <summary>
     /// One source box face as a bilinear patch over (a, b): q0 at (0, 0), q1 at (1, 0), q2 at (1, 1), q3 at (0, 1),
-    /// matching the (s, t) grid <see cref="Greybox"/> renders. The CSG sees the face as the two triangles
-    /// (q0, q1, q2) and (q0, q2, q3); each half maps affinely onto its parameter triangle, and both maps
-    /// agree on the diagonal. 2D outline coordinates are (a * lengthA, b * lengthB) so they are metric.
+    /// matching the (s, t) grid <see cref="Greybox"/> renders. The CSG sees the face as two triangles split along
+    /// q0-q2 ((q0, q1, q2) and (q0, q2, q3)), or along q1-q3 for a compound part whose position diagonal is that
+    /// one (see <see cref="UsesOtherDiagonal"/>); each half maps affinely onto its parameter triangle, and both
+    /// maps agree on the diagonal. 2D outline coordinates are (a * lengthA, b * lengthB) so they are metric.
     /// </summary>
     readonly struct FaceFrame
     {
         public readonly Vector3 q0, q1, q2, q3;
         public readonly float lengthA, lengthB; // mean edge lengths along a and b (local units)
-        readonly Vector3 _diagonalSide;         // normal of the plane through q0-q2 that separates the two halves
-        readonly float _sideOfQ1;
+        readonly bool _otherDiagonal;           // split along q1-q3: the first half is (q1, q2, q3)
+        readonly Vector3 _diagonalSide;         // normal of the plane through the diagonal that separates the two halves
+        readonly float _sideOfFirst;            // side of q1 (q0-q2 split) or q2 (q1-q3 split)
 
-        FaceFrame(Vector3 q0, Vector3 q1, Vector3 q2, Vector3 q3, float lengthA, float lengthB, Vector3 diagonalSide, float sideOfQ1)
+        FaceFrame(Vector3 q0, Vector3 q1, Vector3 q2, Vector3 q3, float lengthA, float lengthB, bool otherDiagonal,
+            Vector3 diagonalSide, float sideOfFirst)
         {
             this.q0 = q0; this.q1 = q1; this.q2 = q2; this.q3 = q3;
             this.lengthA = lengthA; this.lengthB = lengthB;
+            _otherDiagonal = otherDiagonal;
             _diagonalSide = diagonalSide;
-            _sideOfQ1 = sideOfQ1;
+            _sideOfFirst = sideOfFirst;
         }
 
-        /// <summary>False for a collapsed face (a zero-length edge, or a corner folded past the diagonal or over the face).</summary>
-        public static bool TryCreate(Vector3[] corners, int face, out FaceFrame frame) =>
-            TryCreate(corners[s_faceCorners[face, 0]], corners[s_faceCorners[face, 1]],
-                corners[s_faceCorners[face, 2]], corners[s_faceCorners[face, 3]], out frame);
+        /// <summary>
+        /// False for a collapsed face (a zero-length edge, or a corner folded past the diagonal or over the face).
+        /// <paramref name="positionDiagonal"/>: the face was split as <see cref="AddBoxPolygons"/> splits compound parts.
+        /// </summary>
+        public static bool TryCreate(Vector3[] corners, int face, bool positionDiagonal, out FaceFrame frame)
+        {
+            Vector3 q0 = corners[s_faceCorners[face, 0]], q1 = corners[s_faceCorners[face, 1]];
+            Vector3 q2 = corners[s_faceCorners[face, 2]], q3 = corners[s_faceCorners[face, 3]];
+            return TryCreate(q0, q1, q2, q3, positionDiagonal && UsesOtherDiagonal(q0, q1, q2, q3), out frame);
+        }
 
-        /// <summary>A frame over any bilinear quad; false for a collapsed one, as for a box face.</summary>
-        public static bool TryCreate(Vector3 q0, Vector3 q1, Vector3 q2, Vector3 q3, out FaceFrame frame)
+        /// <summary>A frame over any bilinear quad split along q0-q2; false for a collapsed one, as for a box face.</summary>
+        public static bool TryCreate(Vector3 q0, Vector3 q1, Vector3 q2, Vector3 q3, out FaceFrame frame) =>
+            TryCreate(q0, q1, q2, q3, false, out frame);
+
+        static bool TryCreate(Vector3 q0, Vector3 q1, Vector3 q2, Vector3 q3, bool otherDiagonal, out FaceFrame frame)
         {
             float lengthA = ((q1 - q0).magnitude + (q2 - q3).magnitude) * 0.5f;
             float lengthB = ((q3 - q0).magnitude + (q2 - q1).magnitude) * 0.5f;
             Vector3 raw = Vector3.Cross(q1 - q0, q3 - q0);
-            Vector3 diagonalSide = Vector3.Cross(q2 - q0, raw);
-            float sideOfQ1 = Vector3.Dot(q1 - q0, diagonalSide), sideOfQ3 = Vector3.Dot(q3 - q0, diagonalSide);
             float minArea = 1e-6f * lengthA * lengthB;
-            frame = new FaceFrame(q0, q1, q2, q3, lengthA, lengthB, diagonalSide, sideOfQ1);
+            // The diagonal runs from d0 to d1; the halves hold the other two corners, e0 (first half) and e1.
+            Vector3 d0 = otherDiagonal ? q1 : q0, d1 = otherDiagonal ? q3 : q2;
+            Vector3 e0 = otherDiagonal ? q2 : q1, e1 = otherDiagonal ? q0 : q3;
+            Vector3 diagonalSide = Vector3.Cross(d1 - d0, raw);
+            float sideOfFirst = Vector3.Dot(e0 - d0, diagonalSide), sideOfSecond = Vector3.Dot(e1 - d0, diagonalSide);
+            frame = new FaceFrame(q0, q1, q2, q3, lengthA, lengthB, otherDiagonal, diagonalSide, sideOfFirst);
             // Both CSG halves must face the way the whole face does, or a grid triangle spanning the diagonal could fold.
             return lengthA > 1e-6f && lengthB > 1e-6f
-                && Vector3.Dot(Vector3.Cross(q1 - q0, q2 - q0), raw) > minArea * raw.magnitude
-                && Vector3.Dot(Vector3.Cross(q2 - q0, q3 - q0), raw) > minArea * raw.magnitude
-                && sideOfQ1 * sideOfQ3 < 0f;
+                && Vector3.Dot(Vector3.Cross(e0 - d0, d1 - d0), raw) > minArea * raw.magnitude
+                && Vector3.Dot(Vector3.Cross(d1 - d0, e1 - d0), raw) > minArea * raw.magnitude
+                && sideOfFirst * sideOfSecond < 0f;
         }
 
         public Vector3 Normal => Vector3.Cross(q1 - q0, q3 - q0).normalized; // the Greybox face normal, unoriented
@@ -1622,12 +1661,17 @@ sealed class GreyBooleanBake
         public float WorldLengthB(Matrix4x4 localToWorld) =>
             (localToWorld.MultiplyVector(q3 - q0).magnitude + localToWorld.MultiplyVector(q2 - q1).magnitude) * 0.5f;
 
-        /// <summary>True when <paramref name="p"/> lies on the (q0, q1, q2) triangle's side of the diagonal.</summary>
-        public bool InFirstHalf(Vector3 p) => Vector3.Dot(p - q0, _diagonalSide) * _sideOfQ1 >= 0f;
+        /// <summary>True when <paramref name="p"/> lies on the first half's side of the diagonal.</summary>
+        public bool InFirstHalf(Vector3 p) =>
+            Vector3.Dot(p - (_otherDiagonal ? q1 : q0), _diagonalSide) * _sideOfFirst >= 0f;
 
         public Vector2 Project(Vector3 p, bool firstHalf)
         {
-            Vector2 ab = firstHalf ? ProjectAB(p, q0, q1 - q0, q2 - q1) : ProjectAB(p, q0, q2 - q3, q3 - q0);
+            Vector2 ab;
+            if (_otherDiagonal)
+                ab = firstHalf ? ProjectAB(p, q1 + q3 - q2, q2 - q3, q2 - q1) : ProjectAB(p, q0, q1 - q0, q3 - q0);
+            else
+                ab = firstHalf ? ProjectAB(p, q0, q1 - q0, q2 - q1) : ProjectAB(p, q0, q2 - q3, q3 - q0);
             return new Vector2(ab.x * lengthA, ab.y * lengthB);
         }
 
@@ -1635,6 +1679,8 @@ sealed class GreyBooleanBake
         public Vector3 OnCsgSurface(Vector2 uv)
         {
             float a = uv.x / lengthA, b = uv.y / lengthB;
+            if (_otherDiagonal)
+                return a + b >= 1f ? q1 + q3 - q2 + a * (q2 - q3) + b * (q2 - q1) : q0 + a * (q1 - q0) + b * (q3 - q0);
             return a >= b ? q0 + a * (q1 - q0) + b * (q2 - q1) : q0 + a * (q2 - q3) + b * (q3 - q0);
         }
     }
