@@ -1214,12 +1214,19 @@ sealed class GPSplinePipe : GPSpline
     public override void SetHandleLength(int i, float len) => _p.SetVertexHandleLength(i, len);
     public override void ResetHandle(int i) => _p.ResetVertexHandle(i);
 
-    // Vertex count changes shift the anchors of the pipes linked to this one.
+    // Vertex count changes shift the anchors of the pipes linked to this one and to the pipes sharing its spline.
     public override void RegisterDependentsUndo(string name)
     {
         using var pipesScope = ListPool<Greypipe>.Get(out var pipes);
+        using var sharedScope = ListPool<Greypipe>.Get(out var shared);
         _p.GetBranches(pipes);
         foreach (var branch in pipes) Undo.RegisterCompleteObjectUndo(branch, name);
+        _p.GetSharedSplinePipes(shared);
+        foreach (var pipe in shared)
+        {
+            pipe.GetBranches(pipes);
+            foreach (var branch in pipes) Undo.RegisterCompleteObjectUndo(branch, name);
+        }
     }
 
     public override bool IsAnchoredVertex(int i) => (i == 0 && _p.IsAnchored(false)) || (i == _p.Vertices.Count - 1 && _p.IsAnchored(true));
@@ -1227,7 +1234,16 @@ sealed class GPSplinePipe : GPSpline
     public override void InsertVertex(int seg, float t) => _p.InsertVertex(seg, t);
     public override void ExtendFromEdge(int i, Vector3 localPos) => _p.ExtendFromEdge(i, localPos);
     public override bool RemoveVertex(int i) => _p.RemoveVertex(i);
-    public override void RecenterPivot() => _p.RecenterPivot();
+    public override void RecenterPivot()
+    {
+        // The pivots of the pipes sharing this spline move with this pipe's. Their vertices are not
+        // recorded: an undo restores this pipe's, and its rebuild copies them to the others.
+        using var sharedScope = ListPool<Greypipe>.Get(out var shared);
+        _p.GetSharedSplinePipes(shared);
+        foreach (var pipe in shared) Undo.RecordObject(pipe.transform, "Recenter");
+        _p.RecenterPivot();
+        foreach (var pipe in shared) EditorUtility.SetDirty(pipe.transform);
+    }
     public override void Rebuild() => _p.RebuildMesh();
 
     public override Vector3 EvaluateSplineWorld(int seg, float t) => _p.EvaluateSplineWorld(seg, t);

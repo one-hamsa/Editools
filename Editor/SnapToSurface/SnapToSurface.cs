@@ -560,14 +560,20 @@ public class SnapToSurface : EditorWindow
         selectedObject.transform.position = s_lastHitPoint + normal * SurfaceOffset;
 
         // Align one axis to the surface normal; the other in-plane axis takes a stable
-        // tangent so the object doesn't spin as the cursor moves.
-        Vector3 tangent;
-        if (Vector3.Dot(normal, Vector3.up) > 0.99f)
-            tangent = Vector3.forward;          // nearly horizontal, facing up
-        else if (Vector3.Dot(normal, Vector3.up) < -0.99f)
-            tangent = Vector3.back;             // nearly horizontal, facing down
+        // tangent so the object doesn't spin as the cursor moves. Near-level surfaces have
+        // no usable uphill direction, so world forward/back is the reference there.
+        float upDot = Vector3.Dot(normal, Vector3.up);
+        Vector3 tangentReference;
+        if (upDot > 0.99f)
+            tangentReference = Vector3.forward;     // nearly horizontal, facing up
+        else if (upDot < -0.99f)
+            tangentReference = Vector3.back;        // nearly horizontal, facing down
         else
-            tangent = Vector3.ProjectOnPlane(Vector3.up, normal).normalized;
+            tangentReference = Vector3.up;
+
+        // LookRotation keeps its forward argument exact, so the tangent has to be
+        // perpendicular to the normal or the aligned axis tilts away from it.
+        Vector3 tangent = Vector3.ProjectOnPlane(tangentReference, normal).normalized;
 
         // Flip Axis points the aligned axis into the surface instead of out of it.
         Vector3 alignNormal = FlipAxis ? -normal : normal;

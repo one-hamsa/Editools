@@ -124,6 +124,14 @@ public class Greypipe : GreyPrimitive
              "follow it whenever this pipe is rebuilt.")]
     List<Greypipe> _branches = new List<Greypipe>();
 
+    // ─── Shared spline ──────────────────────────────────────────
+
+    [SerializeField]
+    [HideInInspector]
+    [Tooltip("Pipes that share this pipe's spline: all of them have the same vertices, each in its own local " +
+             "space, and a spline edit to one is copied to the others. Every pipe of the set lists all the others.")]
+    List<Greypipe> _sharedSplinePipes = new List<Greypipe>();
+
     // ─── Public accessors ───────────────────────────────────────
 
     public List<SplineVertex> Vertices => _vertices;
@@ -379,8 +387,20 @@ public class Greypipe : GreyPrimitive
             worldUp = Vector3.right;
         Quaternion newWorldRot = Quaternion.LookRotation(worldMainAxis, worldUp);
 
+        Vector3 localPivot = transform.InverseTransformPoint(newWorldPivot);
+        Quaternion localRotation = Quaternion.Inverse(transform.rotation) * newWorldRot;
         transform.position = newWorldPivot;
         transform.rotation = newWorldRot;
+
+        // The pipes sharing this spline get the remapped vertices on the next rebuild. Their pivots take
+        // the same change in their own local space, so their geometry stays put as well.
+        foreach (var pipe in _sharedSplinePipes)
+        {
+            // Legitimate filter: a deleted pipe stays in the list until the next rebuild drops it.
+            if (pipe == null || pipe == this) continue;
+            Transform shared = pipe.transform;
+            shared.SetPositionAndRotation(shared.TransformPoint(localPivot), shared.rotation * localRotation);
+        }
 
         // Remap vertex local positions; handle rotations are stored relative
         // to MainAxisFrameLocal which is derived from positions, so we need to
@@ -494,12 +514,25 @@ public class Greypipe : GreyPrimitive
     /// <summary>Keeps every linked pipe on the same stretch of this pipe after a vertex was added or removed.</summary>
     void ShiftDependentParams(Func<float, float> shift)
     {
+        ShiftBranchParams(shift, SegmentCount);
+        // The pipes sharing this spline get the same vertex change on the next rebuild.
+        foreach (var pipe in _sharedSplinePipes)
+        {
+            // Legitimate filter: a deleted pipe stays in the list until the next rebuild drops it.
+            if (pipe == null || pipe == this) continue;
+            pipe.ShiftBranchParams(shift, SegmentCount);
+        }
+    }
+
+    /// <summary>Shifts the anchors of the pipes linked to this pipe; <paramref name="segmentCount"/> is the spline's segment count after the vertex change.</summary>
+    void ShiftBranchParams(Func<float, float> shift, int segmentCount)
+    {
         foreach (var branch in _branches)
         {
             // Legitimate filter: a deleted pipe stays in the list until the next rebuild drops it.
             if (branch == null) continue;
-            if (branch._branchSource == this) branch._branchParam = Mathf.Clamp(shift(branch._branchParam), 0f, SegmentCount);
-            if (branch._endBranchSource == this) branch._endBranchParam = Mathf.Clamp(shift(branch._endBranchParam), 0f, SegmentCount);
+            if (branch._branchSource == this) branch._branchParam = Mathf.Clamp(shift(branch._branchParam), 0f, segmentCount);
+            if (branch._endBranchSource == this) branch._endBranchParam = Mathf.Clamp(shift(branch._endBranchParam), 0f, segmentCount);
         }
     }
 
@@ -628,6 +661,126 @@ public class Greypipe : GreyPrimitive
         if (_vertices[index].position != local) SetVertexPosition(index, local);
     }
 
+    // ─── Shared spline API ──────────────────────────────────────
+
+    /// <summary>True while at least one other pipe shares this pipe's spline.</summary>
+    public bool SharesSpline
+    {
+        get
+        {
+            foreach (var pipe in _sharedSplinePipes)
+                if (pipe != null && pipe != this) return true;
+            return false;
+        }
+    }
+
+    /// <summary>The live pipes that share this pipe's spline.</summary>
+    public void GetSharedSplinePipes(List<Greypipe> pipes)
+    {
+        pipes.Clear();
+        foreach (var pipe in _sharedSplinePipes)
+            if (pipe != null && pipe != this) pipes.Add(pipe);
+    }
+
+    /// <summary>
+    /// Makes this pipe share <paramref name="source"/>'s spline, together with every pipe that already
+    /// shares it. This pipe takes the source's vertices; from then on a spline edit to any of them is
+    /// copied to the others when the edited pipe is rebuilt. Rebuild afterwards.
+    /// </summary>
+    public void ShareSplineWith(Greypipe source)
+    {
+        UnshareSpline();
+        source.GetSharedSplinePipes(_sharedSplinePipes);
+        _sharedSplinePipes.Remove(this);
+        _sharedSplinePipes.Add(source);
+        foreach (var pipe in _sharedSplinePipes)
+            if (!pipe._sharedSplinePipes.Contains(this)) pipe._sharedSplinePipes.Add(this);
+        CopyVerticesFrom(source);
+    }
+
+    /// <summary>Stops sharing the spline. Every pipe keeps its current shape.</summary>
+    public void UnshareSpline()
+    {
+        foreach (var pipe in _sharedSplinePipes)
+        {
+            // Legitimate filter: a deleted pipe has no list to leave.
+            if (pipe != null && pipe != this) pipe._sharedSplinePipes.Remove(this);
+        }
+        _sharedSplinePipes.Clear();
+    }
+
+    /// <summary>
+    /// A duplicated or restored pipe lists the pipes it shares a spline with while they do not list it.
+    /// It joins them again and takes their vertices. True when that changed its vertices; it then needs a rebuild.
+    /// </summary>
+    public bool RejoinSharedSpline()
+    {
+        Greypipe unjoined = null;
+        foreach (var pipe in _sharedSplinePipes)
+        {
+            // Legitimate filter: deleted pipes are dropped when the vertices are next copied.
+            if (pipe == null || pipe == this || pipe._sharedSplinePipes.Contains(this)) continue;
+            unjoined = pipe;
+            break;
+        }
+        if (unjoined == null) return false;
+        bool sameVertices = HasSameVertices(unjoined);
+        ShareSplineWith(unjoined);
+        return !sameVertices;
+    }
+
+    void CopyVerticesFrom(Greypipe source)
+    {
+        _vertices.Clear();
+        _vertices.AddRange(source._vertices);
+    }
+
+    bool HasSameVertices(Greypipe other)
+    {
+        if (_vertices.Count != other._vertices.Count) return false;
+        for (int i = 0; i < _vertices.Count; i++)
+        {
+            SplineVertex a = _vertices[i], b = other._vertices[i];
+            // Exact comparison: == on vectors and quaternions is approximate and would leave small differences uncopied.
+            if (!a.position.Equals(b.position) || !a.handleRotation.Equals(b.handleRotation)
+                || a.handleLength != b.handleLength || a.girthMultiplier != b.girthMultiplier) return false;
+        }
+        return true;
+    }
+
+    // Set while a pipe copies its vertices to the pipes sharing its spline; a pipe rebuilt by that copy does not copy back.
+    static bool s_copyingSharedSpline;
+
+    /// <summary>Gives this pipe's vertices to every pipe sharing its spline and rebuilds the ones that changed.</summary>
+    void CopySplineToSharedPipes()
+    {
+        if (s_copyingSharedSpline) return;
+        s_copyingSharedSpline = true;
+        try
+        {
+            for (int i = _sharedSplinePipes.Count - 1; i >= 0; i--)
+            {
+                var pipe = _sharedSplinePipes[i];
+                // Deleted pipes are dropped.
+                if (pipe == null || pipe == this)
+                {
+                    _sharedSplinePipes.RemoveAt(i);
+                    continue;
+                }
+                if (pipe.HasSameVertices(this)) continue;
+                pipe.CopyVerticesFrom(this);
+                pipe.RebuildMesh();
+#if UNITY_EDITOR
+                UnityEditor.EditorUtility.SetDirty(pipe);
+#endif
+            }
+        }
+        finally
+        {
+            s_copyingSharedSpline = false;
+        }
+    }
+
     // ─── Path parameter queries ─────────────────────────────────
     // A path parameter is a segment index plus a fraction of that segment's length.
 
@@ -749,6 +902,7 @@ public class Greypipe : GreyPrimitive
     {
         if (_vertices == null || _vertices.Count < 2)
             _vertices = DefaultVertices();
+        RejoinSharedSpline();
         // A duplicated linked pipe is not in its source's reverse index yet.
         if (IsAnchored(false))
         {
@@ -779,6 +933,7 @@ public class Greypipe : GreyPrimitive
                     _branches.RemoveAt(i);
                 else pipe.RebuildMesh();
             }
+            CopySplineToSharedPipes();
         }
         finally
         {

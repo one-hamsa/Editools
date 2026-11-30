@@ -64,7 +64,7 @@ sealed class CsgPlane
         int count = verts.Count;
 
         int polygonType = 0;
-        var types = new int[count];
+        System.Span<int> types = count <= 32 ? stackalloc int[count] : new int[count];
         for (int i = 0; i < count; i++)
         {
             float t = Vector3.Dot(normal, verts[i]) - w;
@@ -170,6 +170,8 @@ sealed class CsgPolygon
         verts.Reverse();
         plane.Flip();
     }
+
+    public CsgPolygon Clone() => new CsgPolygon(new List<Vector3>(verts), tag, plane.Clone());
 }
 
 /// <summary>BSP tree node. Mirrors csg.js Node.</summary>
@@ -394,14 +396,105 @@ sealed class CsgSolid
         return new CsgSolid(result);
     }
 
-    static List<CsgPolygon> ClonePolygons(List<CsgPolygon> src)
+    internal static List<CsgPolygon> ClonePolygons(List<CsgPolygon> src)
     {
         var dst = new List<CsgPolygon>(src.Count);
-        for (int i = 0; i < src.Count; i++)
-        {
-            var p = src[i];
-            dst.Add(new CsgPolygon(new List<Vector3>(p.verts), p.tag, p.plane.Clone()));
-        }
+        for (int i = 0; i < src.Count; i++) dst.Add(src[i].Clone());
         return dst;
+    }
+}
+
+/// <summary>
+/// A solid that is subtracted from several others, one after the other (the Operator of a Boolean whose
+/// Subject is cut piece by piece). Its BSP tree is built once and every subtraction only reads it, so a
+/// subtraction costs what the subject and the faces of the cutter near it cost, not the whole cutter.
+/// </summary>
+sealed class CsgCutter
+{
+    // How far past its bounds a subject still counts as reached by a face of the cutter: above the
+    // tolerance a plane classifies vertices with (see CsgPlane.SplitPolygon).
+    const float ReachTolerance = CsgPlane.Epsilon * 10f;
+    const float ReachRelativeTolerance = 5e-6f;
+
+    // The tree holds these same polygons. Neither is modified after the constructor.
+    readonly List<CsgPolygon> _polygons;
+    readonly Bounds[] _polygonBounds;
+    readonly CsgNode _tree;
+    readonly bool _depthExceeded;
+
+    public CsgCutter(List<CsgPolygon> polygons)
+    {
+        _polygons = polygons;
+        _polygonBounds = new Bounds[polygons.Count];
+        for (int i = 0; i < polygons.Count; i++)
+        {
+            var verts = polygons[i].verts;
+            var bounds = new Bounds(verts[0], Vector3.zero);
+            for (int k = 1; k < verts.Count; k++) bounds.Encapsulate(verts[k]);
+            _polygonBounds[i] = bounds;
+        }
+
+        CsgNode.s_depthExceeded = false;
+        _tree = new CsgNode(polygons);
+        _depthExceeded = CsgNode.s_depthExceeded;
+        if (_depthExceeded)
+            Debug.LogError($"[GreyBoolean] The Operator's geometry hit the max BSP depth ({CsgNode.MaxDepth}): it is " +
+                           "too complex or degenerate. Keeping the un-cut subject; simplify the Operator.");
+    }
+
+    /// <summary>
+    /// Returns <paramref name="subject"/> minus this cutter: the solid <see cref="CsgSolid.Subtract"/> gives.
+    /// The subject must be a closed solid; <paramref name="subjectBounds"/> are the bounds of its polygons.
+    /// The list that comes back is the subject's own when the cutter leaves it whole.
+    /// </summary>
+    public List<CsgPolygon> SubtractFrom(List<CsgPolygon> subject, Bounds subjectBounds)
+    {
+        if (_depthExceeded || subject.Count == 0) return subject;
+
+        Vector3 min = subjectBounds.min, max = subjectBounds.max;
+        float magnitude = Mathf.Max(
+            Mathf.Max(Mathf.Abs(min.x), Mathf.Abs(min.y), Mathf.Abs(min.z)),
+            Mathf.Max(Mathf.Abs(max.x), Mathf.Abs(max.y), Mathf.Abs(max.z)));
+        subjectBounds.Expand(2f * (ReachTolerance + ReachRelativeTolerance * magnitude));
+
+        // A face of the cutter can only lie inside the subject where their bounds meet. Copies: the
+        // subtraction flips them.
+        var faces = new List<CsgPolygon>();
+        for (int i = 0; i < _polygons.Count; i++)
+            if (_polygonBounds[i].Intersects(subjectBounds)) faces.Add(_polygons[i].Clone());
+
+        if (faces.Count == 0)
+        {
+            // The cutter's surface does not reach the subject, so the subject lies whole on one side of
+            // it. One of its polygons, turned over as the subtraction clips it, tells which side.
+            var probe = subject[0].Clone();
+            probe.Flip();
+            bool outside = _tree.ClipPolygons(new List<CsgPolygon>(1) { probe }).Count > 0;
+            return outside ? subject : new List<CsgPolygon>();
+        }
+
+        CsgNode.s_depthExceeded = false;
+        var tree = new CsgNode(CsgSolid.ClonePolygons(subject));
+        tree.Invert();
+        tree.ClipTo(_tree);
+
+        faces = tree.ClipPolygons(faces);
+        for (int i = 0; i < faces.Count; i++) faces[i].Flip();
+        faces = tree.ClipPolygons(faces);
+        for (int i = 0; i < faces.Count; i++) faces[i].Flip();
+        tree.Build(faces);
+        tree.Invert();
+
+        if (CsgNode.s_depthExceeded)
+        {
+            Debug.LogError($"[GreyBoolean] CSG subtraction hit the max BSP depth ({CsgNode.MaxDepth}) — " +
+                           "input geometry is too complex or degenerate (usually from chaining many " +
+                           "booleans). Keeping the un-cut subject; flatten or simplify the chain.");
+            return subject;
+        }
+
+        var result = new List<CsgPolygon>();
+        tree.AllPolygons(result);
+        return result;
     }
 }

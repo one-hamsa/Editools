@@ -310,13 +310,16 @@ public class GreyBooleanResult : GreyPrimitive
 
             if (opPolys.Count > 0)
             {
-                var operatorSolid = new CsgSolid(opPolys);
+                // Every piece is cut by the same Operator, so it is prepared once for all of them.
+                var cutter = new CsgCutter(opPolys);
                 Bounds operatorBounds = PolygonBounds(opPolys);
                 for (int p = 0; p < pieces.Count; p++)
                 {
+                    if (pieces[p].Count == 0) continue;
+                    Bounds pieceBounds = PolygonBounds(pieces[p]);
                     // A piece the Operator's bounds do not reach stays as it is.
-                    if (pieces[p].Count == 0 || !PolygonBounds(pieces[p]).Intersects(operatorBounds)) continue;
-                    pieces[p] = CsgSolid.Subtract(new CsgSolid(pieces[p]), operatorSolid).polygons;
+                    if (!pieceBounds.Intersects(operatorBounds)) continue;
+                    pieces[p] = cutter.SubtractFrom(pieces[p], pieceBounds);
                 }
             }
             if (own) continue;

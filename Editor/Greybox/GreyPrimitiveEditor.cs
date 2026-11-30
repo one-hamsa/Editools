@@ -1,5 +1,6 @@
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.Pool;
 
 [CustomEditor(typeof(GreyPrimitive), true)]
 [CanEditMultipleObjects]
@@ -44,6 +45,15 @@ public class GreyPrimitiveEditor : Editor
     static readonly GUIContent s_unlinkPipeLabel = new GUIContent(
         "Unlink",
         "Free this end from the pipe it is linked to. The pipe keeps its current shape.");
+
+    static readonly GUIContent s_clonePipeLabel = new GUIContent(
+        "Clone",
+        "Create a second pipe in the same place that shares this pipe's spline: a spline edit to either pipe " +
+        "changes both. Each pipe keeps its own Transform, girth, shell, subdivisions, caps, material and Boolean.");
+
+    static readonly GUIContent s_unsharePipeLabel = new GUIContent(
+        "Unlink",
+        "Stop sharing the spline with the pipes this one was cloned with. Every pipe keeps its current shape.");
 
     static readonly GUIContent s_addLedgeLabel = new GUIContent(
         "Add Ledge",
@@ -136,7 +146,28 @@ public class GreyPrimitiveEditor : Editor
         {
             if (pipe.IsAnchored(false)) DrawLinkRow("Start on " + pipe.AnchorSource(false).name, s_unlinkPipeLabel, () => GPEdit.UnlinkPipeEnd(pipe, false));
             if (pipe.IsAnchored(true)) DrawLinkRow("End on " + pipe.AnchorSource(true).name, s_unlinkPipeLabel, () => GPEdit.UnlinkPipeEnd(pipe, true));
+            if (pipe.SharesSpline) DrawLinkRow(SharedSplineText(pipe), s_unsharePipeLabel, () => GPEdit.UnsharePipeSpline(pipe));
+            DrawClonePipeRow(pipe);
         }
+    }
+
+    static void DrawClonePipeRow(Greypipe pipe)
+    {
+        EditorGUILayout.Space();
+        // The new pipe becomes the selection, so this Inspector's layout ends here.
+        if (GUILayout.Button(s_clonePipeLabel))
+        {
+            GPEdit.ClonePipe(pipe);
+            GUIUtility.ExitGUI();
+        }
+    }
+
+    static string SharedSplineText(Greypipe pipe)
+    {
+        using var sharedScope = ListPool<Greypipe>.Get(out var shared);
+        pipe.GetSharedSplinePipes(shared);
+        string text = "Shares spline with " + shared[0].name;
+        return shared.Count == 1 ? text : text + " and " + (shared.Count - 1) + " more";
     }
 
     static void DrawAddLedgeRow(Greyroad road)
@@ -264,11 +295,38 @@ public class GreyPrimitiveEditor : Editor
             {
                 if (p is Greybox gb && GreyPrimitiveSettings.AutoUpdatePivot)
                     RecenterGreyboxPivot(gb, rebuild: false);
-                p.RebuildMesh();
+                RebuildMeshWithSharedSplinePipes(p);
                 GreyBooleanOrchestrator.Sync(p);
                 // A road's or a pipe's rebuild above already re-baked the results that reference it.
                 if (!GreyBooleanOrchestrator.RebakesOnRebuild(p)) GreyBooleanOrchestrator.ReBakeFrom(p);
             }
+    }
+
+    // Rebuilds a primitive. A pipe's rebuild also rebuilds the pipes sharing its spline whose vertices
+    // it changed; the Booleans those feed are re-baked here when a rebuild does not re-bake by itself.
+    static void RebuildMeshWithSharedSplinePipes(GreyPrimitive prim)
+    {
+        if (!(prim is Greypipe pipe) || !pipe.SharesSpline || GreyBooleanOrchestrator.RebakesOnRebuild(prim))
+        {
+            prim.RebuildMesh();
+            return;
+        }
+
+        using var rebuiltScope = ListPool<GreyPrimitive>.Get(out var rebuilt);
+        using var sharedScope = ListPool<Greypipe>.Get(out var shared);
+        System.Action<GreyPrimitive> record = rebuilt.Add;
+        GreyPrimitive.Rebuilt += record;
+        try
+        {
+            pipe.RebuildMesh();
+        }
+        finally
+        {
+            GreyPrimitive.Rebuilt -= record;
+        }
+        pipe.GetSharedSplinePipes(shared);
+        foreach (var other in shared)
+            if (rebuilt.Contains(other)) GreyBooleanOrchestrator.ReBakeFrom(other);
     }
 
     // Rebuild a single primitive together with everything derived from it — its own boolean,
@@ -278,7 +336,7 @@ public class GreyPrimitiveEditor : Editor
     {
         if (prim == null) return;
         GreyBooleanOrchestrator.DeferWhileControlHeld();
-        prim.RebuildMesh();
+        RebuildMeshWithSharedSplinePipes(prim);
         GreyBooleanOrchestrator.Sync(prim);       // reconcile prim's own boolean (a changed/cleared operator)
         // Re-bake any result that references prim, up the chain. A road's or a pipe's rebuild above already did.
         if (!GreyBooleanOrchestrator.RebakesOnRebuild(prim)) GreyBooleanOrchestrator.ReBakeFrom(prim);

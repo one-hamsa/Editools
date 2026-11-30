@@ -40,6 +40,7 @@ with screenshot capture, and a set of scene editing accelerators.
 - `Editor/GPEditMode/GPEditSubSelection.cs` — sub-object selection (click-select, Ctrl add, press-to-drag threshold)
 - `Editor/GPEditMode/GPEditBranch.cs` — Greyroad branch roads (RMB drag out of a road's spline) and Link (anchor a road end onto another road)
 - `Editor/GPEditMode/GPEditPipeLink.cs` — Greypipe Link (anchor a pipe end onto another pipe's spline; slide it, Ctrl = move it across the cross-section)
+- `Editor/GPEditMode/GPEditPipeClone.cs` — Greypipe Clone (a second pipe that shares the source's spline) and its Unlink
 - `Editor/GPEditMode/GPEditGap.cs` — Greyroad gaps (MMB drag along a road's spline hides that stretch)
 - `Editor/GPEditMode/GPEditShared.cs` — shared hover math/colors (independent of QuickTransform)
 - `Editor/GPEditMode/GPEditTooltip.cs` — Scene View tooltip for the selected primitive type
@@ -942,6 +943,31 @@ shows **Unlink Start** / **Unlink End**; the Inspector shows "Start on <source>"
 `_branchSource` / `_branchParam` / `_branchOffset` (a `Vector2`), the `_endBranch*` twins, and the
 source's `_branches` reverse index.
 
+**Clone (Greypipe, `GPEditPipeClone.cs`).** **Clone** in the Greypipe Inspector creates a second
+pipe in the same place, with the source's settings, that shares the source's spline. Pipes that
+share a spline have the same vertices (position, handle, per-vertex girth multiplier), each in its
+own local space: a spline edit to any of them, with any tool, reaches the others, and each can be
+moved, rotated and scaled on its own. Everything else is per pipe: girth, shell, subdivisions,
+arc, caps, renderer settings, linked ends and Booleans, so one of them can be a Subject or an
+Operator while the others are not. A clone of a clone joins the same set. The Inspector shows
+"Shares spline with <pipe>" with **Unlink**, which takes that pipe out of the set with its
+current shape; deleting a pipe does the same for the rest. A duplicated or pasted clone joins the
+set of its original; two clones duplicated together form a new set of their own.
+- **Data:** `_sharedSplinePipes` on every pipe of the set lists all the others.
+- **Sync:** push-based, on rebuild. A rebuilt pipe copies its vertices to the pipes of the set
+  whose vertices differ and rebuilds those (`Greypipe.CopySplineToSharedPipes`, from
+  `OnAfterRebuild`); a pipe rebuilt that way does not copy back. A pipe that lists pipes that do
+  not list it (a duplicate, a restored delete) joins them and takes their vertices instead
+  (`RejoinSharedSpline`, on its creation event in `GreyboxSeamVisibility` and before its rebuild).
+- **Pivot:** `RecenterPivot` moves the pivots of the other pipes by the same local change, so
+  their geometry stays put when they take the remapped vertices.
+- **Undo:** a spline edit records the edited pipe and the Transforms of the others, not the
+  others' vertices; undo restores the edited pipe and its rebuild copies the vertices back.
+- **Links:** a vertex insert, delete or extend shifts the anchors of the pipes linked to any pipe
+  of the set.
+- **Booleans:** outside Edit Mode, `GreyPrimitiveEditor.RebuildMeshWithSharedSplinePipes` re-bakes
+  the Booleans fed by the pipes a rebuild changed.
+
 In Edit Mode, selecting a seam-linked greybox expands the selection to its entire connected
 group. Entering Edit Mode also expands the current selection. Outside Edit Mode, selection
 does not expand automatically.
@@ -1135,6 +1161,12 @@ Booleans while the Edit Mode hook is live.
   face lies in the plane of such a face (a box face on a ring of a straight pipe, or through its
   path) it does not, so `GreyBooleanResult.SplitIntoPieces` joins the two cells into one piece
   before the cut (`CsgSourcePatch.otherCell`).
+- **Operator prepared once:** all the pieces of one level are cut by the same Operator, so
+  `ComputeCurvedChainSolid` builds its BSP tree once (`CsgCutter`, `GreyboxCsg.cs`) and every
+  piece only reads it. Per piece, only the Operator's faces whose bounds meet the piece's are
+  clipped against it. A piece that no such face reaches lies whole inside or outside the
+  Operator: one of its polygons is clipped to tell which, and the piece is dropped or kept
+  without being split. `CsgCutter.SubtractFrom` gives the solid `CsgSolid.Subtract` gives.
 - **Flat faces of triangles:** a cap's disc is a fan of triangles, not quads. Its triangles are
   marked `CsgSourcePatch.flat` and grouped by surface (`GreyBooleanResult.EmitFlatFace`): a disc
   the cut did not reach keeps the pipe's own fan; a disc the cut reached is rebuilt as one planar
@@ -1150,6 +1182,7 @@ Booleans while the Edit Mode hook is live.
 - `GPEditSpline.cs` — Greypipe/Greyroad spline editing via a shared `GPSpline` adapter: vertex move, bezier handles, banking, extend-from-end, insert/delete vertex
 - `GPEditLedge.cs` — Greyroad ledges: creation from a road edge, end and face handles, split, unlink, `Linked Greyroads` folder
 - `GPEditPipeLink.cs` — Greypipe Link: the link pick, the slide of a linked end along its source pipe and its Ctrl cross-section offset
+- `GPEditPipeClone.cs` — Greypipe Clone: creates a pipe that shares the source's spline; Unlink takes a pipe out of the set
 - `GPEditCoordinates.cs` - coordinate frames, common drag/axis-lock behavior and hover arrows
 - `GPEditShared.cs` — shared hover math, colors, and lookup tables; deliberately independent of QuickTransform
 - `GPEditTooltip.cs` — Scene View tooltip listing the actions for the selected primitive type
