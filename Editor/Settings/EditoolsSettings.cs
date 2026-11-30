@@ -167,6 +167,8 @@ sealed class EditoolsSettings : ScriptableSingleton<EditoolsSettings>
 	public bool greypipeCastShadows = true;
 	[Tooltip("Base radius of the cross-section of new Greypipes.")]
 	[Min(0.001f)] public float greypipeDefaultGirth = 0.5f;
+	[Tooltip("Shell Width of new Greypipes: the thickness of the pipe's wall in local units. 0 = one surface with no thickness.")]
+	[Min(0f)] public float greypipeDefaultShellWidth;
 	[Tooltip("Length between the two end vertices of new Greypipes, in local units.")]
 	[Min(0.01f)] public float greypipeDefaultLength = 5f;
 	[Tooltip("Local X / Z scale of new Greyquads. The mesh is a unit quad, so 10 gives a 10x10 quad.")]

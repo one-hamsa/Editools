@@ -1218,6 +1218,8 @@ public class Greyroad : GreyPrimitive
     // Longest strip of quads handed to the Boolean as one piece to rebuild; a longer stretch is split at a ring.
     const int k_MaxStripSteps = 32;
 
+    internal override bool HasSolidPatches => true;
+
     /// <summary>
     /// Adds the road's closed solid in local space, for a Boolean bake: every face of every stretch
     /// between gaps, whatever <see cref="ActiveFaces"/> says (a hidden face is marked, not left out).
@@ -1232,7 +1234,7 @@ public class Greyroad : GreyPrimitive
     /// instead, with more where the road bends: for a road used as a cutter, whose own rings nobody
     /// sees, so the cut it leaves is divided evenly.
     /// </summary>
-    internal void AddSolidPatches(Matrix4x4 toRegion, List<Bounds> regions, bool draft, float ringSpacing,
+    internal override void AddSolidPatches(Matrix4x4 toRegion, List<Bounds> regions, bool draft, float ringSpacing,
         List<CsgSourcePatch> inside, List<CsgSourcePatch> outside)
     {
         float density = ComputeEffectiveDensity();
@@ -1313,13 +1315,9 @@ public class Greyroad : GreyPrimitive
         }
     }
 
-    /// <summary>
-    /// The ring steps of a stretch whose bounds touch one of the regions, plus one step on each side so
-    /// the internal caps stay clear of whatever fills the regions.
-    /// </summary>
+    /// <summary>The ring steps of a stretch near one of the regions (see the base overload).</summary>
     bool[] StepsNearRegions(RingFrame[] frames, Matrix4x4 toRegion, List<Bounds> regions)
     {
-        int steps = frames.Length - 1;
         var ringBounds = new Bounds[frames.Length];
         for (int i = 0; i < frames.Length; i++)
         {
@@ -1330,27 +1328,11 @@ public class Greyroad : GreyPrimitive
             bounds.Encapsulate(toRegion.MultiplyPoint3x4(rightTop));
             ringBounds[i] = bounds;
         }
-        var touching = new bool[steps];
-        foreach (Bounds given in regions)
-        {
-            Bounds region = given;
-            region.Expand(region.size.magnitude * 0.002f + 0.0004f);
-            for (int step = 0; step < steps; step++)
-            {
-                if (touching[step]) continue;
-                Bounds bounds = ringBounds[step];
-                bounds.Encapsulate(ringBounds[step + 1]);
-                touching[step] = bounds.Intersects(region);
-            }
-        }
-        var near = new bool[steps];
-        for (int step = 0; step < steps; step++)
-            near[step] = touching[step] || (step > 0 && touching[step - 1]) || (step < steps - 1 && touching[step + 1]);
-        return near;
+        return StepsNearRegions(ringBounds, regions);
     }
 
     /// <summary>Bounds of the road's solid in the space <paramref name="toSpace"/> maps local points into. False when the road has no path.</summary>
-    internal bool TryGetSolidBounds(Matrix4x4 toSpace, out Bounds bounds)
+    internal override bool TryGetSolidBounds(Matrix4x4 toSpace, out Bounds bounds)
     {
         bounds = default;
         RingFrame[] frames = BuildMeshFrames(ComputeEffectiveDensity());

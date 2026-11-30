@@ -651,28 +651,31 @@ static class GreyBooleanOrchestrator
         GreyPrimitive.EndDeferredPersist();
     }
 
-    static bool s_followingRoads;
+    static bool s_followingSplines;
 
     /// <summary>
-    /// While on, every rebuild of a road re-bakes the Booleans it feeds. Roads rebuild from many places
-    /// (spline, ledge and gap edits, a ledge following its source road), unlike boxes, whose edit paths
-    /// call <see cref="ReBakeFrom"/> themselves. Switched by the Edit Mode Scene View hook (GPEdit).
+    /// While on, every rebuild of a spline primitive (a road, a ledge or a pipe) re-bakes the Booleans it
+    /// feeds. These rebuild from many places (spline, ledge and gap edits, a ledge following its source
+    /// road), unlike boxes, whose edit paths call <see cref="ReBakeFrom"/> themselves. Switched by the
+    /// Edit Mode Scene View hook (GPEdit).
     /// </summary>
-    internal static void FollowRoadRebuilds(bool follow)
+    internal static void FollowSplineRebuilds(bool follow)
     {
-        if (follow == s_followingRoads) return;
-        s_followingRoads = follow;
+        if (follow == s_followingSplines) return;
+        s_followingSplines = follow;
         if (follow) GreyPrimitive.Rebuilt += OnPrimitiveRebuilt;
         else GreyPrimitive.Rebuilt -= OnPrimitiveRebuilt;
     }
 
+    static bool IsSplinePrimitive(GreyPrimitive primitive) => primitive is Greyroad || primitive is Greypipe;
+
     /// <summary>True when rebuilding this primitive re-bakes the Booleans it feeds without a <see cref="ReBakeFrom"/> call.</summary>
-    internal static bool RebakesOnRebuild(GreyPrimitive primitive) => s_followingRoads && primitive is Greyroad;
+    internal static bool RebakesOnRebuild(GreyPrimitive primitive) => s_followingSplines && IsSplinePrimitive(primitive);
 
     static void OnPrimitiveRebuilt(GreyPrimitive primitive)
     {
         // The drag-end pass rebuilds every primitive touched during the drag once, results included, inputs first.
-        if (!(primitive is Greyroad) || GreyPrimitive.IsFlushingDeferredPersist) return;
+        if (!IsSplinePrimitive(primitive) || GreyPrimitive.IsFlushingDeferredPersist) return;
         ReBakeFrom(primitive);
     }
 

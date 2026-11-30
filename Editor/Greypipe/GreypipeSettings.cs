@@ -6,6 +6,7 @@ using UnityEngine;
 static class GreypipeSettings
 {
     internal static float DefaultGirth => EditoolsSettings.Current.greypipeDefaultGirth;
+    internal static float DefaultShellWidth => EditoolsSettings.Current.greypipeDefaultShellWidth;
     internal static float DefaultLength => EditoolsSettings.Current.greypipeDefaultLength;
 
     // ─── Menu item ───────────────────────────────────────────────
@@ -29,6 +30,7 @@ static class GreypipeSettings
         if (pipe != null)
         {
             pipe.BaseGirth = DefaultGirth;
+            pipe.ShellWidth = DefaultShellWidth;
             // Replace the default vertex list with one sized to the user's preferred length.
             pipe.Vertices.Clear();
             foreach (var v in Greypipe.CreateDefaultVertices(DefaultLength))

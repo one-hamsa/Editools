@@ -133,6 +133,7 @@ static class EditoolsFunctions
 
 		EditorGUILayout.LabelField("Greypipe", EditorStyles.boldLabel);
 		Field(so, nameof(EditoolsSettings.greypipeDefaultGirth), "Default Girth");
+		Field(so, nameof(EditoolsSettings.greypipeDefaultShellWidth), "Default Shell Width");
 		Field(so, nameof(EditoolsSettings.greypipeDefaultLength), "Default Length");
 		Field(so, nameof(EditoolsSettings.greypipeCastShadows), "Cast Shadows");
 

@@ -625,6 +625,27 @@ Lengths are world lengths, so the object's scale counts.
   fewer than the pipe needs to look round (`Greypipe.RoundnessSides`: 4 sides at girth 0.3, 8
   at 1, 12 at 5, 2 more per doubling; scaled by the arc and the Girth multiplier, not by density).
 
+**Greypipe shell.** `Shell Width` (Inspector and Scene View panel; local units, default 0) is the
+thickness of the pipe's wall. At 0 the pipe is one surface with no thickness. Above 0
+it is a hollow tube, and its render mesh is a closed solid:
+- an **inner wall** `Shell Width` inside the outer one, on the same rings and sides, facing the
+  path. Where the width reaches the ring's radius (a taper, a large value) the inner wall keeps a
+  hole of 5% of that radius instead of closing;
+- the **end of the wall** at an open end: a flat ring of quads between the two walls;
+- with an **open arc** (Arc Degrees below 360), a flat face along each long edge of the arc,
+  between the two walls;
+- a **Start / End Cap** is a wall as thick as the shell: the outer disc at the end, and an inner
+  disc where the cavity ends. A ring is added at that distance along the path, so a capped end of
+  a shelled pipe has one more ring step than its density gives. Caps that leave no room for a
+  cavity (shorter pipe than twice the width) make the pipe solid. On an open arc the outer disc is
+  built in two parts, split at the inner wall's radius (`Shape.SplitsDiscs`): the arc's edge faces
+  have a vertex there on every ring, and the disc meets them vertex to vertex.
+New pipes take `Default Shell Width` from Editools Settings > Greypipe (0 unless changed).
+`Double Sided` is not used with a shell (the inner wall is real geometry). Each surface (outer
+wall, inner wall, each end, each arc edge) has its own vertices, so the edges between them stay
+hard. One builder (`Greypipe.BuildSurfaces`) lists the surfaces as grids of quads and triangle
+fans for both the render mesh and the Boolean solid.
+
 ### 13. Grey Primitive Edit Mode (Editor, `Editor/GPEditMode/`)
 
 A continuous, always-on editing layer for the **selected** Grey Primitive (Greybox / Greypipe /
@@ -1030,7 +1051,7 @@ panel. Road with road, ledge with ledge and road with box all work, as do chains
   then left to ear clipping.
 - **Several cuts on one road** (road − A − B ..., each cut a Boolean Result whose Subject is the
   previous result): the outer result does not read the inner result's solid. It rebuilds the chain
-  from the road (`GreyBooleanResult.ComputeRoadChainSolid`): the ring steps near any Operator of the
+  from the road (`GreyBooleanResult.ComputeCurvedChainSolid`): the ring steps near any Operator of the
   chain are cut by each Operator in turn, inner Operators' faces are frozen to their cut level as in
   any chain (so each cut keeps its own material slot), and the rest of the road joins untouched.
 - **Look:** every CSG fragment of a road is traced to its source patch (tag `k_SourceBase` + index
@@ -1051,7 +1072,7 @@ panel. Road with road, ledge with ledge and road with box all work, as do chains
   cannot be rebuilt (a collapsed quad, an outline failure) keeps its exact fragments and logs a
   warning. Source patches are copied into an outer result's table when results are chained.
 - **Live re-cut:** every `GreyPrimitive.RebuildMesh` raises `GreyPrimitive.Rebuilt`; while the Edit
-  Mode hook is live (`GreyBooleanOrchestrator.FollowRoadRebuilds`, switched by `GPEdit.Subscribe`)
+  Mode hook is live (`GreyBooleanOrchestrator.FollowSplineRebuilds`, switched by `GPEdit.Subscribe`)
   a rebuilt road re-bakes the Booleans it feeds. This covers spline, ledge, gap and Link edits and a
   ledge rebuilt because its source road changed or moved. The drag-end pass of a deferred-persist
   scope is skipped (it rebuilds the results itself). Spline drags now open a deferred-persist scope
@@ -1064,6 +1085,44 @@ panel. Road with road, ledge with ledge and road with box all work, as do chains
   slow or exceed the BSP depth limit (logged; the uncut Subject is kept). Along a joint, grid lines
   through a cut corner in one strip have no counterpart in the neighbouring strip or in the untouched
   part, so vertices on that straight edge do not all pair up (as between two box faces).
+
+**Pipes in Booleans.** A Greypipe can be the Subject of a Boolean (the Operator field shows on
+Greypipes in the Inspector and the panel) and is cut by boxes, compounds and chains like a road.
+It goes through the road's path: both types report `GreyPrimitive.HasSolidPatches` and build their
+solid in `AddSolidPatches`, and `GreyBooleanResult` reads only that (`AddCurvedPolygons`,
+`ComputeCurvedChainSolid`), so everything under "Roads and ledges in Booleans" holds for a pipe:
+only the ring steps near the Operator are cut, the rest joins untouched, chains are rebuilt from
+the pipe, drafts keep only the rings and sides the shape needs, and a rebuilt pipe re-bakes its
+Booleans while the Edit Mode hook is live.
+- **Solid:** with a shell the solid is the hollow tube the pipe renders. Without a shell the pipe
+  is solid to its path: the outer wall, a disc at each end and, on an open arc, a face from each
+  long edge to the path. The faces the pipe does not render (ends without a cap, the arc faces)
+  close the solid and stay unrendered in the result, so a cut through a pipe without a shell
+  shows a filled cross-section. Double Sided has no effect on the result.
+- **Strips:** each side of a wall is one strip of quads along the path (one quad per ring step),
+  so a pipe has as many strips per wall as it has sides. The end of the wall is one strip around
+  the pipe. An arc edge is a strip along the path.
+- **Cells:** the part of a pipe that takes part in the CSG is given in cells, one per ring step
+  and side (`CsgSourcePatch.cell`). Each cell is a closed solid: its piece of the walls and of
+  the pipe's flat faces, plus faces that only close it (`CsgSourceKind.CellFace` between two
+  cells, `InternalCap` where the cut part ends). `ComputeCurvedChainSolid` cuts every cell on
+  its own and skips the cells an Operator's bounds do not reach. Reason: on a bent pipe every
+  wall triangle has a plane of its own, and one BSP over all of them splits each wall by the
+  planes of the others (measured: about 6 times the fragments, which the strip and face
+  rebuild then pays for). A road is one solid (cell 0). A pipe used as an Operator is taken as
+  one solid, without the faces between cells. Dropping the faces between cells after the cut is
+  right only while the cut reaches the cells on both sides of a face alike. Where an Operator's
+  face lies in the plane of such a face (a box face on a ring of a straight pipe, or through its
+  path) it does not, so `GreyBooleanResult.SplitIntoPieces` joins the two cells into one piece
+  before the cut (`CsgSourcePatch.otherCell`).
+- **Flat faces of triangles:** a cap's disc is a fan of triangles, not quads. Its triangles are
+  marked `CsgSourcePatch.flat` and grouped by surface (`GreyBooleanResult.EmitFlatFace`): a disc
+  the cut did not reach keeps the pipe's own fan; a disc the cut reached is rebuilt as one planar
+  grid, like a surface without a source box face.
+- **Pipe as Operator:** the Pick button accepts a pipe as an Operator, and it then cuts with the
+  solid described above and its own rings (`ringSpacing` is not applied).
+- **Cost:** a pipe hands 2 triangles per side and ring step, per wall, to the CSG, far more than a
+  road's four faces. A cut along most of a large pipe is slow.
 
 **Files:**
 - `GPEdit.cs` — toggle state, hotkey, and the `duringSceneGui` dispatch by primitive type

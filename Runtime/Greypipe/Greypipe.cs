@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Pool;
+using UnityEngine.Rendering;
 
 public class Greypipe : GreyPrimitive
 {
@@ -54,17 +56,29 @@ public class Greypipe : GreyPrimitive
     float _arcDegrees = 360f;
 
     [SerializeField]
-    [Tooltip("Close the first end (vertex 0) with a flat disc.")]
+    [Tooltip("Close the first end (vertex 0) with a flat disc. With a Shell Width the cap is a wall of that thickness.")]
     bool _startCap;
 
     [SerializeField]
-    [Tooltip("Close the last end with a flat disc.")]
+    [Tooltip("Close the last end with a flat disc. With a Shell Width the cap is a wall of that thickness.")]
     bool _endCap;
 
     [SerializeField]
     [Tooltip("Also render the pipe from the inside — adds a copy of every triangle with reversed " +
-             "winding and negated normals. Doubles the vertex and triangle count.")]
+             "winding and negated normals. Doubles the vertex and triangle count. " +
+             "Not used with a Shell Width above 0, which builds a real inner wall.")]
     bool _doubleSided;
+
+    // The inner wall never closes: its radius stays at least this fraction of the outer wall's.
+    const float k_MinInnerRadiusFraction = 0.05f;
+
+    [SerializeField]
+    [Min(0f)]
+    [Tooltip("Thickness of the pipe's wall in local units. 0 = one surface with no thickness. Above 0 the " +
+             "pipe is a hollow tube: an inner wall this far inside the outer one, flat faces closing the wall " +
+             "at open ends and along the edges of an open arc, and caps as thick as the wall. Where the " +
+             "width reaches the pipe's radius the inner wall keeps a small hole.")]
+    float _shellWidth;
 
     // ─── Public accessors ───────────────────────────────────────
 
@@ -113,6 +127,12 @@ public class Greypipe : GreyPrimitive
     {
         get => _doubleSided;
         set { _doubleSided = value; }
+    }
+
+    public float ShellWidth
+    {
+        get => _shellWidth;
+        set { _shellWidth = Mathf.Max(0f, value); }
     }
 
     public int SegmentCount => _vertices != null ? Mathf.Max(0, _vertices.Count - 1) : 0;
@@ -432,33 +452,88 @@ public class Greypipe : GreyPrimitive
         _startCap = false;
         _endCap = false;
         _doubleSided = false;
+        _shellWidth = 0f;
     }
 
     protected override void GenerateMesh(Mesh mesh)
     {
-        int vertCount = _vertices.Count;
-        if (vertCount < 2) return;
+        if (_vertices.Count < 2) return;
 
-        float density = ComputeEffectiveDensity();
+        Shape shape = BuildShape(ComputeEffectiveDensity());
+        using var vertsScope = ListPool<Vector3>.Get(out var verts);
+        using var normalsScope = ListPool<Vector3>.Get(out var normals);
+        using var trisScope = ListPool<int>.Get(out var tris);
+        using var gridsScope = ListPool<Grid>.Get(out var grids);
+        using var fansScope = ListPool<Fan>.Get(out var fans);
+        BuildSurfaces(shape, false, verts, normals, grids, fans);
+        foreach (var grid in grids) AddGridTriangles(grid, tris);
+        foreach (var fan in fans) AddFanTriangles(fan, tris);
+        // A shell has a real inner wall, so only a pipe without one gets the inward copy.
+        if (_doubleSided && _shellWidth <= 0f) AddInwardCopy(verts, normals, tris);
 
+        mesh.Clear();
+        mesh.indexFormat = verts.Count > 65535 ? IndexFormat.UInt32 : IndexFormat.UInt16;
+        mesh.SetVertices(verts);
+        mesh.SetNormals(normals);
+        mesh.SetTriangles(tris, 0);
+    }
+
+    // ─── Shape ──────────────────────────────────────────────────
+
+    /// <summary>One cross-section of the pipe: its frame and the radii of the outer and the inner wall.</summary>
+    struct Ring
+    {
+        public Vector3 position, forward, right, up;
+        public float radius, innerRadius;
+    }
+
+    /// <summary>
+    /// The rings and the cross-section the mesh and the Boolean solid are built from. The rings
+    /// <see cref="hollowFirst"/> to <see cref="hollowLast"/> have an inner wall; a pipe without a cavity has none.
+    /// </summary>
+    struct Shape
+    {
+        public Ring[] rings;
+        public int sides;
+        // Unit direction of each side vertex in a ring's (right, up) plane; sides + 1 entries.
+        public Vector2[] directions;
+        public int hollowFirst, hollowLast;
+        public bool closedArc;
+
+        public bool HasCavity => hollowLast > hollowFirst;
+
+        /// <summary>
+        /// True when a disc over the whole cross-section is built in two parts, split at the inner wall's
+        /// radius. The arc edges of a hollow pipe have a vertex there on every ring, and the disc meets
+        /// them vertex to vertex.
+        /// </summary>
+        public bool SplitsDiscs => HasCavity && !closedArc;
+
+        /// <summary>True when the ring step from ring <paramref name="step"/> to the next has an inner wall.</summary>
+        public bool StepIsHollow(int step) => step >= hollowFirst && step < hollowLast;
+    }
+
+    Shape BuildShape(float density)
+    {
         var samples = SampleSpline(density);
-        int ringCount = samples.Count;
-        int circleSegs = ComputeCircleSegments(density);
+        FindCavity(samples, out int hollowFirst, out int hollowLast);
+        int sides = ComputeCircleSegments(density);
+        float arc = EffectiveArcDegrees;
+        var shape = new Shape
+        {
+            rings = new Ring[samples.Count],
+            sides = sides,
+            directions = new Vector2[sides + 1],
+            hollowFirst = hollowFirst,
+            hollowLast = hollowLast,
+            closedArc = arc >= 360f,
+        };
 
-        int vertsPerRing = circleSegs + 1;
-        int capCount     = (_startCap ? 1 : 0) + (_endCap ? 1 : 0);
-        // A cap gets its own copy of the end ring's rim so the disc's axial normal does not
-        // flatten the tube's radial ones, plus one vertex for the fan center.
-        int sideVerts    = ringCount * vertsPerRing + capCount * (vertsPerRing + 1);
-        int sideTris     = (ringCount - 1) * circleSegs * 2 + capCount * circleSegs;
-        // The inward copy needs its own vertices to carry the negated normals.
-        int sides        = _doubleSided ? 2 : 1;
-
-        var verts   = new Vector3[sideVerts * sides];
-        var normals = new Vector3[sideVerts * sides];
-        var tris    = new int[sideTris * 3 * sides];
-
-        float angleStep = EffectiveArcDegrees * Mathf.Deg2Rad / circleSegs;
+        float angleStep = arc * Mathf.Deg2Rad / sides;
+        for (int side = 0; side <= sides; side++)
+            shape.directions[side] = new Vector2(Mathf.Cos(side * angleStep), Mathf.Sin(side * angleStep));
+        // A closed tube ends exactly where it starts, so its seam has no gap.
+        if (shape.closedArc) shape.directions[sides] = shape.directions[0];
 
         Vector3 mainAxis = MainAxisLocal;
         Vector3 refUp = DeriveUp(mainAxis);
@@ -468,20 +543,14 @@ public class Greypipe : GreyPrimitive
         Vector3 prevForward = Vector3.zero;
         Vector3 prevRight = Vector3.zero;
 
-        // End-ring tangents, kept for the cap normals.
-        Vector3 startForward = Vector3.zero;
-        Vector3 endForward = Vector3.zero;
-
-        for (int ring = 0; ring < ringCount; ring++)
+        for (int i = 0; i < samples.Count; i++)
         {
-            var s = samples[ring];
+            var s = samples[i];
             Vector3 forward = s.tangent.normalized;
             if (forward.sqrMagnitude < 0.0001f) forward = mainAxis;
-            if (ring == 0) startForward = forward;
-            if (ring == ringCount - 1) endForward = forward;
 
             Vector3 right;
-            if (ring == 0)
+            if (i == 0)
             {
                 // Seed the frame. If forward is parallel to refUp, fall back to an orthogonal axis.
                 Vector3 seedUp = refUp;
@@ -496,110 +565,646 @@ public class Greypipe : GreyPrimitive
                 // Re-orthonormalize to prevent numerical drift.
                 right = (right - Vector3.Dot(right, forward) * forward).normalized;
             }
-            Vector3 up = Vector3.Cross(forward, right).normalized;
 
             prevForward = forward;
             prevRight = right;
 
             float radius = _baseGirth * s.girth;
-
-            for (int seg = 0; seg <= circleSegs; seg++)
+            shape.rings[i] = new Ring
             {
-                float angle = seg * angleStep;
-                float cos = Mathf.Cos(angle);
-                float sin = Mathf.Sin(angle);
-
-                Vector3 offset = right * cos + up * sin;
-                int vi = ring * vertsPerRing + seg;
-                verts[vi]   = s.position + offset * radius;
-                normals[vi] = offset;
-            }
+                position = s.position,
+                forward = forward,
+                right = right,
+                up = Vector3.Cross(forward, right).normalized,
+                radius = radius,
+                innerRadius = Mathf.Max(radius - _shellWidth, radius * k_MinInnerRadiusFraction),
+            };
         }
+        return shape;
+    }
 
-        int tBase = 0;
-        for (int ring = 0; ring < ringCount - 1; ring++)
-        {
-            for (int seg = 0; seg < circleSegs; seg++)
-            {
-                int curr = ring * vertsPerRing + seg;
-                int next = curr + vertsPerRing;
+    // A cavity shorter than this fraction of the path is left out: the caps fill the pipe.
+    const float k_MinCavityFraction = 0.01f;
+    // A ring this close to where a cavity ends (as a fraction of its ring step) is that end itself.
+    const float k_RingMergeFraction = 0.02f;
 
-                tris[tBase]     = curr;
-                tris[tBase + 1] = next + 1;
-                tris[tBase + 2] = next;
-                tris[tBase + 3] = curr;
-                tris[tBase + 4] = curr + 1;
-                tris[tBase + 5] = next + 1;
-                tBase += 6;
-            }
-        }
+    /// <summary>
+    /// The rings the cavity of a shelled pipe spans. A capped end is a wall as thick as the shell, so the
+    /// cavity ends that far along the path from it; a ring is added to <paramref name="samples"/> there.
+    /// The range is empty (<paramref name="last"/> below <paramref name="first"/>) without a shell, and
+    /// when the caps leave no room for a cavity.
+    /// </summary>
+    void FindCavity(List<SplineSample> samples, out int first, out int last)
+    {
+        first = 0;
+        last = -1;
+        if (_shellWidth <= 0f) return;
 
-        int capVert = ringCount * vertsPerRing;
+        float length = 0f;
+        for (int i = 1; i < samples.Count; i++) length += Vector3.Distance(samples[i - 1].position, samples[i].position);
+        float startDepth = _startCap ? _shellWidth : 0f, endDepth = _endCap ? _shellWidth : 0f;
+        if (startDepth + endDepth > length * (1f - k_MinCavityFraction)) return;
+
+        int cavityLast = samples.Count - 1;
+        if (_endCap) cavityLast = AddSampleAt(samples, length - endDepth);
+        int cavityFirst = 0;
         if (_startCap)
-            WriteCap(verts, normals, tris, ref capVert, ref tBase, 0, circleSegs,
-                samples[0].position, -startForward, reverse: true);
-        if (_endCap)
-            WriteCap(verts, normals, tris, ref capVert, ref tBase, (ringCount - 1) * vertsPerRing, circleSegs,
-                samples[ringCount - 1].position, endForward, reverse: false);
-
-        if (_doubleSided) WriteInwardCopy(verts, normals, tris, sideVerts, tBase);
-
-        mesh.Clear();
-        mesh.vertices  = verts;
-        mesh.normals   = normals;
-        mesh.triangles = tris;
+        {
+            int count = samples.Count;
+            cavityFirst = AddSampleAt(samples, startDepth);
+            cavityLast += samples.Count - count;
+        }
+        if (cavityFirst >= cavityLast) return;
+        first = cavityFirst;
+        last = cavityLast;
     }
 
     /// <summary>
-    /// Writes one flat end disc: a copy of the end ring's rim plus a fan center, every vertex
-    /// carrying the axial normal. <paramref name="reverse"/> flips the winding for the start cap,
-    /// whose outward normal points against the path.
+    /// Index of the sample at <paramref name="distance"/> along the sampled path (local units). A sample is
+    /// added between its neighbours there, unless an interior one is already that close. An end sample never
+    /// takes the place: the wall of a cap has a thickness.
     /// </summary>
-    static void WriteCap(Vector3[] verts, Vector3[] normals, int[] tris, ref int vBase, ref int tBase,
-        int ringBase, int circleSegs, Vector3 center, Vector3 outward, bool reverse)
+    static int AddSampleAt(List<SplineSample> samples, float distance)
     {
-        int rimCount  = circleSegs + 1;
-        int centerIdx = vBase + rimCount;
-        for (int seg = 0; seg < rimCount; seg++)
+        float travelled = 0f;
+        for (int i = 0; i + 1 < samples.Count; i++)
         {
-            verts[vBase + seg]   = verts[ringBase + seg];
-            normals[vBase + seg] = outward;
+            float step = Vector3.Distance(samples[i].position, samples[i + 1].position);
+            bool lastStep = i + 2 == samples.Count;
+            if (distance > travelled + step && !lastStep)
+            {
+                travelled += step;
+                continue;
+            }
+            float t = step > 1e-6f ? Mathf.Clamp01((distance - travelled) / step) : 0.5f;
+            if (t < k_RingMergeFraction && i > 0) return i;
+            if (t > 1f - k_RingMergeFraction && !lastStep) return i + 1;
+            t = Mathf.Clamp(t, k_RingMergeFraction, 1f - k_RingMergeFraction);
+            var a = samples[i];
+            var b = samples[i + 1];
+            samples.Insert(i + 1, new SplineSample
+            {
+                position = Vector3.Lerp(a.position, b.position, t),
+                tangent  = Vector3.Lerp(a.tangent.normalized, b.tangent.normalized, t),
+                girth    = Mathf.Lerp(a.girth, b.girth, t),
+            });
+            return i + 1;
         }
-        verts[centerIdx]   = center;
-        normals[centerIdx] = outward;
+        return samples.Count - 1;
+    }
 
-        for (int seg = 0; seg < circleSegs; seg++)
-        {
-            int a = vBase + seg;
-            int b = vBase + seg + 1;
-            tris[tBase]     = centerIdx;
-            tris[tBase + 1] = reverse ? b : a;
-            tris[tBase + 2] = reverse ? a : b;
-            tBase += 3;
-        }
+    // ─── Surfaces ───────────────────────────────────────────────
 
-        vBase = centerIdx + 1;
+    // Ids of the pipe's surfaces. Vertices are shared only within one surface.
+    const int k_OuterWall = 0;
+    const int k_InnerWall = 1;
+    const int k_StartFace = 2;
+    const int k_EndFace = 3;
+    const int k_ArcStartEdge = 4;
+    const int k_ArcEndEdge = 5;
+    const int k_StartCavityFace = 6;
+    const int k_EndCavityFace = 7;
+
+    /// <summary>
+    /// A surface of the pipe as a grid of quads: <see cref="rows"/> x <see cref="columns"/> vertices, row by
+    /// row from <see cref="first"/>. It faces the cross product of its column direction and its row direction,
+    /// or the opposite way when <see cref="flip"/> is set.
+    /// </summary>
+    struct Grid
+    {
+        public int first, rows, columns;
+        public bool flip;
+        // True when each row is a ring, so the grid runs along the path; false for a flat face at one ring.
+        public bool alongPath;
+        // Along the path: the ring step between the first two rows. A flat face: the ring step it closes.
+        public int step;
+        // Set for an arc edge: every quad of the grid lies on this one side of the pipe. Without it each
+        // column of quads is one side.
+        public bool singleSide;
+        public int side;
+        public int surface;
+        public CsgSourceKind kind;
     }
 
     /// <summary>
-    /// Mirrors the geometry already written into the second half of the buffers: same positions,
-    /// negated normals, reversed winding, so the pipe also renders from the inside.
+    /// A flat face of the pipe as a triangle fan: <see cref="rimCount"/> rim vertices from
+    /// <see cref="first"/>, then the fan's center. It faces along the path, or against it when
+    /// <see cref="reverse"/> is set.
     /// </summary>
-    static void WriteInwardCopy(Vector3[] verts, Vector3[] normals, int[] tris, int vertCount, int indexCount)
+    struct Fan
     {
+        public int first, rimCount;
+        public bool reverse;
+        // The ring steps on the two sides of the face's ring; the same step twice at an end of the pipe.
+        public int stepA, stepB;
+        // The ring step whose solid the face bounds.
+        public int solidStep;
+        public int surface;
+        public CsgSourceKind kind;
+    }
+
+    /// <summary>
+    /// Writes the vertices of every surface of the pipe and lists the surfaces. With
+    /// <paramref name="includeHidden"/> the faces that are not rendered and only close the pipe's Boolean
+    /// solid are added too (the open ends and the arc edges of a pipe without a shell).
+    /// </summary>
+    void BuildSurfaces(in Shape shape, bool includeHidden, List<Vector3> verts, List<Vector3> normals,
+        List<Grid> grids, List<Fan> fans)
+    {
+        Ring[] rings = shape.rings;
+        int last = rings.Length - 1;
+        int columns = shape.sides + 1;
+
+        grids.Add(new Grid { first = verts.Count, rows = rings.Length, columns = columns, alongPath = true, surface = k_OuterWall });
+        for (int i = 0; i <= last; i++)
+            AddRingVertices(rings[i], shape.directions, rings[i].radius, 1f, default, verts, normals);
+
+        if (shape.HasCavity)
+        {
+            grids.Add(new Grid
+            {
+                first = verts.Count, rows = shape.hollowLast - shape.hollowFirst + 1, columns = columns,
+                flip = true, alongPath = true, step = shape.hollowFirst, surface = k_InnerWall,
+            });
+            for (int i = shape.hollowFirst; i <= shape.hollowLast; i++)
+                AddRingVertices(rings[i], shape.directions, rings[i].innerRadius, -1f, default, verts, normals);
+        }
+
+        AddEndFace(shape, true, includeHidden, verts, normals, grids, fans);
+        AddEndFace(shape, false, includeHidden, verts, normals, grids, fans);
+
+        // The inner side of a cap's wall, where the cavity ends.
+        if (shape.HasCavity && shape.hollowFirst > 0)
+            fans.Add(AddFan(rings[shape.hollowFirst], shape.directions, rings[shape.hollowFirst].innerRadius,
+                rings[shape.hollowFirst].forward, false, shape.hollowFirst - 1, shape.hollowFirst, shape.hollowFirst - 1,
+                k_StartCavityFace, CsgSourceKind.Visible, verts, normals));
+        if (shape.HasCavity && shape.hollowLast < last)
+            fans.Add(AddFan(rings[shape.hollowLast], shape.directions, rings[shape.hollowLast].innerRadius,
+                -rings[shape.hollowLast].forward, true, shape.hollowLast - 1, shape.hollowLast, shape.hollowLast,
+                k_EndCavityFace, CsgSourceKind.Visible, verts, normals));
+
+        if (shape.closedArc) return;
+        AddArcEdge(shape, false, includeHidden, verts, normals, grids);
+        AddArcEdge(shape, true, includeHidden, verts, normals, grids);
+    }
+
+    /// <summary>
+    /// The face at one end of the pipe. Where the cavity reaches the end it is the end of the wall, a ring
+    /// of quads between the inner and the outer wall; else it is a disc over the whole cross-section.
+    /// </summary>
+    void AddEndFace(in Shape shape, bool isStart, bool includeHidden, List<Vector3> verts, List<Vector3> normals,
+        List<Grid> grids, List<Fan> fans)
+    {
+        int last = shape.rings.Length - 1;
+        int step = isStart ? 0 : last - 1;
+        Ring ring = shape.rings[isStart ? 0 : last];
+        Vector3 outward = isStart ? -ring.forward : ring.forward;
+        int surface = isStart ? k_StartFace : k_EndFace;
+
+        bool cavityReachesEnd = shape.HasCavity && (isStart ? shape.hollowFirst == 0 : shape.hollowLast == last);
+        bool ringOfQuads = cavityReachesEnd || shape.SplitsDiscs;
+        if (ringOfQuads)
+        {
+            grids.Add(new Grid { first = verts.Count, rows = 2, columns = shape.sides + 1, flip = !isStart, step = step, surface = surface });
+            AddRingVertices(ring, shape.directions, ring.innerRadius, 0f, outward, verts, normals);
+            AddRingVertices(ring, shape.directions, ring.radius, 0f, outward, verts, normals);
+            if (cavityReachesEnd) return;
+        }
+
+        // The disc shows as a cap, and on any pipe with a shell (its end is then solid). On an open pipe
+        // without a shell it only closes the Boolean solid.
+        bool capped = isStart ? _startCap : _endCap;
+        var kind = capped || _shellWidth > 0f ? CsgSourceKind.Visible : CsgSourceKind.Hidden;
+        if (kind == CsgSourceKind.Hidden && !includeHidden) return;
+        fans.Add(AddFan(ring, shape.directions, ringOfQuads ? ring.innerRadius : ring.radius, outward, isStart, step, step, step,
+            surface, kind, verts, normals));
+    }
+
+    /// <summary>
+    /// The flat faces along one long edge of an open arc. They reach from the outer wall to the inner wall
+    /// where the pipe is hollow, and to the path itself where it is not.
+    /// </summary>
+    void AddArcEdge(in Shape shape, bool atArcEnd, bool includeHidden, List<Vector3> verts, List<Vector3> normals, List<Grid> grids)
+    {
+        int last = shape.rings.Length - 1;
+        if (!shape.HasCavity)
+        {
+            // Without a shell the pipe is one surface, and this face only closes its Boolean solid.
+            var kind = _shellWidth > 0f ? CsgSourceKind.Visible : CsgSourceKind.Hidden;
+            if (kind == CsgSourceKind.Visible || includeHidden)
+                grids.Add(AddArcEdgeRows(shape, atArcEnd, 0, last, true, false, kind, verts, normals));
+            return;
+        }
+        // The wall of a cap is solid to the path; its rows carry the inner wall's radius too, so they
+        // meet the rows of the hollow part vertex to vertex.
+        if (shape.hollowFirst > 0)
+            grids.Add(AddArcEdgeRows(shape, atArcEnd, 0, shape.hollowFirst, true, true, CsgSourceKind.Visible, verts, normals));
+        grids.Add(AddArcEdgeRows(shape, atArcEnd, shape.hollowFirst, shape.hollowLast, false, true, CsgSourceKind.Visible, verts, normals));
+        if (shape.hollowLast < last)
+            grids.Add(AddArcEdgeRows(shape, atArcEnd, shape.hollowLast, last, true, true, CsgSourceKind.Visible, verts, normals));
+    }
+
+    static Grid AddArcEdgeRows(in Shape shape, bool atArcEnd, int firstRing, int lastRing, bool toPath, bool innerColumn,
+        CsgSourceKind kind, List<Vector3> verts, List<Vector3> normals)
+    {
+        Vector2 direction = shape.directions[atArcEnd ? shape.sides : 0];
+        var grid = new Grid
+        {
+            first = verts.Count, rows = lastRing - firstRing + 1, columns = 1 + (toPath ? 1 : 0) + (innerColumn ? 1 : 0),
+            flip = atArcEnd, alongPath = true, step = firstRing,
+            singleSide = true, side = atArcEnd ? shape.sides - 1 : 0,
+            surface = atArcEnd ? k_ArcEndEdge : k_ArcStartEdge, kind = kind,
+        };
+        for (int i = firstRing; i <= lastRing; i++)
+        {
+            Ring ring = shape.rings[i];
+            Vector3 radial = ring.right * direction.x + ring.up * direction.y;
+            // The way the arc sweeps at this edge; the face at the arc's start looks against it.
+            Vector3 sweep = ring.up * direction.x - ring.right * direction.y;
+            Vector3 normal = atArcEnd ? sweep : -sweep;
+            if (toPath) { verts.Add(ring.position); normals.Add(normal); }
+            if (innerColumn) { verts.Add(ring.position + radial * ring.innerRadius); normals.Add(normal); }
+            verts.Add(ring.position + radial * ring.radius);
+            normals.Add(normal);
+        }
+        return grid;
+    }
+
+    /// <summary>
+    /// Writes one vertex per side direction on a ring's circle of the given radius. The normals point along
+    /// the radius times <paramref name="radialNormal"/> (1 = outward, -1 = inward), or all along
+    /// <paramref name="flatNormal"/> when that is 0.
+    /// </summary>
+    static void AddRingVertices(in Ring ring, Vector2[] directions, float radius, float radialNormal, Vector3 flatNormal,
+        List<Vector3> verts, List<Vector3> normals)
+    {
+        for (int side = 0; side < directions.Length; side++)
+        {
+            Vector3 offset = ring.right * directions[side].x + ring.up * directions[side].y;
+            verts.Add(ring.position + offset * radius);
+            normals.Add(radialNormal != 0f ? offset * radialNormal : flatNormal);
+        }
+    }
+
+    /// <summary>
+    /// Writes one flat disc (or sector, on an open arc) on a ring: a rim of its own, so the flat normal
+    /// does not flatten a wall's radial ones, plus the fan center.
+    /// </summary>
+    static Fan AddFan(in Ring ring, Vector2[] directions, float radius, Vector3 normal, bool reverse, int stepA, int stepB,
+        int solidStep, int surface, CsgSourceKind kind, List<Vector3> verts, List<Vector3> normals)
+    {
+        var fan = new Fan
+        {
+            first = verts.Count, rimCount = directions.Length, reverse = reverse,
+            stepA = stepA, stepB = stepB, solidStep = solidStep, surface = surface, kind = kind,
+        };
+        AddRingVertices(ring, directions, radius, 0f, normal, verts, normals);
+        verts.Add(ring.position);
+        normals.Add(normal);
+        return fan;
+    }
+
+    static void AddGridTriangles(in Grid grid, List<int> tris)
+    {
+        for (int row = 0; row + 1 < grid.rows; row++)
+            for (int column = 0; column + 1 < grid.columns; column++)
+            {
+                GridCell(grid, row, column, out int a, out int b, out int c, out int d);
+                tris.Add(a); tris.Add(grid.flip ? c : d); tris.Add(grid.flip ? d : c);
+                tris.Add(a); tris.Add(grid.flip ? d : b); tris.Add(grid.flip ? b : d);
+            }
+    }
+
+    /// <summary>Corners of a grid cell: a and b on its first row, c and d below them on the next.</summary>
+    static void GridCell(in Grid grid, int row, int column, out int a, out int b, out int c, out int d)
+    {
+        a = grid.first + row * grid.columns + column;
+        b = a + 1;
+        c = a + grid.columns;
+        d = c + 1;
+    }
+
+    static void AddFanTriangles(in Fan fan, List<int> tris)
+    {
+        int center = fan.first + fan.rimCount;
+        for (int side = 0; side + 1 < fan.rimCount; side++)
+        {
+            int a = fan.first + side, b = a + 1;
+            tris.Add(center);
+            tris.Add(fan.reverse ? b : a);
+            tris.Add(fan.reverse ? a : b);
+        }
+    }
+
+    /// <summary>
+    /// Appends a copy of the geometry written so far: same positions, negated normals, reversed winding,
+    /// so the pipe also renders from the inside. The copy needs its own vertices to carry the normals.
+    /// </summary>
+    static void AddInwardCopy(List<Vector3> verts, List<Vector3> normals, List<int> tris)
+    {
+        int vertCount = verts.Count, indexCount = tris.Count;
         for (int i = 0; i < vertCount; i++)
         {
-            verts[vertCount + i]   = verts[i];
-            normals[vertCount + i] = -normals[i];
+            verts.Add(verts[i]);
+            normals.Add(-normals[i]);
         }
-
         for (int i = 0; i < indexCount; i += 3)
         {
-            tris[indexCount + i]     = tris[i]     + vertCount;
-            tris[indexCount + i + 1] = tris[i + 2] + vertCount;
-            tris[indexCount + i + 2] = tris[i + 1] + vertCount;
+            tris.Add(tris[i] + vertCount);
+            tris.Add(tris[i + 2] + vertCount);
+            tris.Add(tris[i + 1] + vertCount);
         }
     }
+
+#if UNITY_EDITOR
+    // ─── Boolean solid (editor bake) ────────────────────────────
+
+    // Longest strip of quads handed to the Boolean as one piece to rebuild; a longer stretch is split.
+    const int k_MaxStripQuads = 32;
+
+    internal override bool HasSolidPatches => true;
+
+    /// <summary>
+    /// The pipe's closed solid: the outer wall and, with a shell, the inner wall and the faces between
+    /// them. A pipe without a shell is solid to its path, closed by faces it does not render (its open ends,
+    /// the edges of an open arc). The rings stay the pipe's own; <paramref name="ringSpacing"/> is not used.
+    /// The solid comes in cells, one per ring step and side (<see cref="CsgSourcePatch.cell"/>): on a bent
+    /// pipe every triangle of a wall has a plane of its own, and a CSG over all of them at once splits each
+    /// wall by the planes of the others.
+    /// </summary>
+    internal override void AddSolidPatches(Matrix4x4 toRegion, List<Bounds> regions, bool draft, float ringSpacing,
+        List<CsgSourcePatch> inside, List<CsgSourcePatch> outside)
+    {
+        // Legitimate filter: a pipe without a path has no solid.
+        if (_vertices == null || _vertices.Count < 2) return;
+
+        Shape shape = BuildShape(draft ? 0f : ComputeEffectiveDensity());
+        using var vertsScope = ListPool<Vector3>.Get(out var verts);
+        using var normalsScope = ListPool<Vector3>.Get(out var normals);
+        using var gridsScope = ListPool<Grid>.Get(out var grids);
+        using var fansScope = ListPool<Fan>.Get(out var fans);
+        BuildSurfaces(shape, true, verts, normals, grids, fans);
+
+        bool[] near = regions != null ? StepsNearRegions(shape, toRegion, regions) : null;
+        int strips = 0;
+        foreach (var grid in grids)
+        {
+            if (grid.alongPath) AddPathStrips(shape, grid, near, verts, normals, ref strips, inside, outside);
+            else if (near == null || near[grid.step]) AddRingStrip(shape, grid, verts, normals, ref strips, inside);
+            else if (outside != null) AddGridTrianglePatches(grid, true, verts, normals, outside);
+        }
+        foreach (var fan in fans)
+        {
+            // A cut reaches a face only through a ring step next to it, and both are then near. A face
+            // between a near step and one that is not stays out of the cut: an internal cap closes the
+            // near part there.
+            bool cut = near == null || (near[fan.stepA] && near[fan.stepB]);
+            if (cut) AddFanPatches(shape, fan, verts, normals, inside);
+            else if (outside != null) AddFanPatches(shape, fan, verts, normals, outside);
+        }
+
+        // The faces that close each cell where no surface of the pipe does.
+        for (int step = 0; step + 1 < shape.rings.Length; step++)
+        {
+            if (near != null && !near[step]) continue;
+            AddCellRingFaces(shape, step, step, near, inside);
+            AddCellRingFaces(shape, step, step + 1, near, inside);
+            AddCellSideFaces(shape, step, inside);
+        }
+    }
+
+    /// <summary>Id of the cell of the solid at a ring step and a side; never 0.</summary>
+    static int CellId(in Shape shape, int step, int side) => 1 + step * shape.sides + side;
+
+    internal override bool TryGetSolidBounds(Matrix4x4 toSpace, out Bounds bounds)
+    {
+        bounds = default;
+        // Legitimate filter: a pipe without a path has no solid.
+        if (_vertices == null || _vertices.Count < 2) return false;
+        Shape shape = BuildShape(ComputeEffectiveDensity());
+        bounds = RingBounds(shape.rings[0], toSpace);
+        for (int i = 1; i < shape.rings.Length; i++) bounds.Encapsulate(RingBounds(shape.rings[i], toSpace));
+        return true;
+    }
+
+    bool[] StepsNearRegions(in Shape shape, Matrix4x4 toRegion, List<Bounds> regions)
+    {
+        var ringBounds = new Bounds[shape.rings.Length];
+        for (int i = 0; i < ringBounds.Length; i++) ringBounds[i] = RingBounds(shape.rings[i], toRegion);
+        return StepsNearRegions(ringBounds, regions);
+    }
+
+    /// <summary>
+    /// Bounds of a ring's outer wall in the space <paramref name="toSpace"/> maps local points into: those
+    /// of the square around its circle.
+    /// </summary>
+    static Bounds RingBounds(in Ring ring, Matrix4x4 toSpace)
+    {
+        Vector3 right = ring.right * ring.radius, up = ring.up * ring.radius;
+        var bounds = new Bounds(toSpace.MultiplyPoint3x4(ring.position + right + up), Vector3.zero);
+        bounds.Encapsulate(toSpace.MultiplyPoint3x4(ring.position + right - up));
+        bounds.Encapsulate(toSpace.MultiplyPoint3x4(ring.position - right + up));
+        bounds.Encapsulate(toSpace.MultiplyPoint3x4(ring.position - right - up));
+        return bounds;
+    }
+
+    /// <summary>
+    /// A grid along the path, as one strip of quads per column of cells for the ring steps near the regions
+    /// and as the render mesh's own triangles for the others.
+    /// </summary>
+    static void AddPathStrips(in Shape shape, in Grid grid, bool[] near, List<Vector3> verts, List<Vector3> normals,
+        ref int strips, List<CsgSourcePatch> inside, List<CsgSourcePatch> outside)
+    {
+        for (int column = 0; column + 1 < grid.columns; column++)
+        {
+            int stripIndex = 0;
+            for (int row = 0; row + 1 < grid.rows; row++)
+            {
+                if (near != null && !near[grid.step + row])
+                {
+                    stripIndex = 0;
+                    if (outside != null) AddCellTrianglePatches(grid, row, column, false, verts, normals, outside);
+                    continue;
+                }
+                if (stripIndex == 0 || stripIndex == k_MaxStripQuads) { strips++; stripIndex = 0; }
+                GridCell(grid, row, column, out int a, out int b, out int c, out int d);
+                int cell = CellId(shape, grid.step + row, grid.singleSide ? grid.side : column);
+                // The quad's first axis runs along the path, and its two triangles face the way the grid does.
+                inside.Add(grid.flip
+                    ? QuadPatch(verts, normals, a, c, d, b, strips, stripIndex++, grid.surface, grid.kind, cell)
+                    : QuadPatch(verts, normals, b, d, c, a, strips, stripIndex++, grid.surface, grid.kind, cell));
+            }
+        }
+    }
+
+    /// <summary>A flat face at one ring (the end of the wall), as a strip of quads around the pipe.</summary>
+    static void AddRingStrip(in Shape shape, in Grid grid, List<Vector3> verts, List<Vector3> normals, ref int strips,
+        List<CsgSourcePatch> inside)
+    {
+        int stripIndex = 0;
+        for (int column = 0; column + 1 < grid.columns; column++)
+        {
+            if (stripIndex == 0 || stripIndex == k_MaxStripQuads) { strips++; stripIndex = 0; }
+            GridCell(grid, 0, column, out int a, out int b, out int c, out int d);
+            int cell = CellId(shape, grid.step, column);
+            inside.Add(grid.flip
+                ? QuadPatch(verts, normals, c, d, b, a, strips, stripIndex++, grid.surface, grid.kind, cell)
+                : QuadPatch(verts, normals, a, b, d, c, strips, stripIndex++, grid.surface, grid.kind, cell));
+        }
+    }
+
+    /// <summary>The render mesh's own triangles of a grid. <paramref name="flat"/> marks them as one flat face.</summary>
+    static void AddGridTrianglePatches(in Grid grid, bool flat, List<Vector3> verts, List<Vector3> normals, List<CsgSourcePatch> target)
+    {
+        for (int row = 0; row + 1 < grid.rows; row++)
+            for (int column = 0; column + 1 < grid.columns; column++)
+                AddCellTrianglePatches(grid, row, column, flat, verts, normals, target);
+    }
+
+    static void AddCellTrianglePatches(in Grid grid, int row, int column, bool flat, List<Vector3> verts, List<Vector3> normals,
+        List<CsgSourcePatch> target)
+    {
+        GridCell(grid, row, column, out int a, out int b, out int c, out int d);
+        target.Add(TrianglePatch(verts, normals, a, grid.flip ? c : d, grid.flip ? d : c, grid.surface, grid.kind, flat, 0));
+        target.Add(TrianglePatch(verts, normals, a, grid.flip ? d : b, grid.flip ? b : d, grid.surface, grid.kind, flat, 0));
+    }
+
+    static void AddFanPatches(in Shape shape, in Fan fan, List<Vector3> verts, List<Vector3> normals, List<CsgSourcePatch> target)
+    {
+        int center = fan.first + fan.rimCount;
+        for (int side = 0; side + 1 < fan.rimCount; side++)
+        {
+            int a = fan.first + side, b = a + 1;
+            target.Add(TrianglePatch(verts, normals, center, fan.reverse ? b : a, fan.reverse ? a : b, fan.surface, fan.kind, true,
+                CellId(shape, fan.solidStep, side)));
+        }
+    }
+
+    /// <summary>
+    /// Closes the cells of one ring step at one of its two rings, where the pipe has no face of its own:
+    /// between two steps that are both cut (a face between cells), and where the part of the pipe that
+    /// takes part in the CSG begins or ends (an internal cap).
+    /// </summary>
+    static void AddCellRingFaces(in Shape shape, int step, int ringIndex, bool[] near, List<CsgSourcePatch> inside)
+    {
+        // The pipe's own end face closes the cells there.
+        if (ringIndex == 0 || ringIndex == shape.rings.Length - 1) return;
+
+        bool atStepStart = ringIndex == step;
+        int neighbour = atStepStart ? step - 1 : step + 1;
+        bool neighbourCut = near == null || near[neighbour];
+        var kind = neighbourCut ? CsgSourceKind.CellFace : CsgSourceKind.InternalCap;
+        bool hollow = shape.StepIsHollow(step);
+        // Where the cavity ends at this ring and the face that ends it takes part in the cut, that face
+        // closes the cells up to the inner wall.
+        bool cavityEndsHere = !hollow && neighbourCut && shape.StepIsHollow(neighbour);
+
+        Ring ring = shape.rings[ringIndex];
+        Vector3 facing = atStepStart ? -ring.forward : ring.forward;
+        for (int side = 0; side < shape.sides; side++)
+        {
+            Vector3 radial0 = ring.right * shape.directions[side].x + ring.up * shape.directions[side].y;
+            Vector3 radial1 = ring.right * shape.directions[side + 1].x + ring.up * shape.directions[side + 1].y;
+            Vector3 outer0 = ring.position + radial0 * ring.radius, outer1 = ring.position + radial1 * ring.radius;
+            Vector3 inner0 = ring.position + radial0 * ring.innerRadius, inner1 = ring.position + radial1 * ring.innerRadius;
+            int cell = CellId(shape, step, side), other = neighbourCut ? CellId(shape, neighbour, side) : 0;
+            // A pipe with a cavity has a vertex at the inner wall's radius on every ring.
+            if (shape.HasCavity) AddClosingQuad(inside, inner0, inner1, outer1, outer0, facing, kind, cell, other);
+            if (hollow || cavityEndsHere) continue;
+            if (shape.HasCavity) AddClosingTriangle(inside, ring.position, inner0, inner1, facing, kind, cell, other);
+            else AddClosingTriangle(inside, ring.position, outer0, outer1, facing, kind, cell, other);
+        }
+    }
+
+    /// <summary>
+    /// Closes the cells of one ring step toward the sides next to them: a face from the outer wall to the
+    /// inner wall where the step is hollow, and to the path where it is not.
+    /// </summary>
+    static void AddCellSideFaces(in Shape shape, int step, List<CsgSourcePatch> inside)
+    {
+        Ring a = shape.rings[step], b = shape.rings[step + 1];
+        bool hollow = shape.StepIsHollow(step);
+        for (int side = 0; side < shape.sides; side++)
+            for (int end = 0; end < 2; end++)
+            {
+                int edge = side + end;
+                // The arc's own edge face closes the first and the last side of an open arc.
+                if (!shape.closedArc && (edge == 0 || edge == shape.sides)) continue;
+
+                Vector2 direction = shape.directions[edge];
+                Vector3 radialA = a.right * direction.x + a.up * direction.y, radialB = b.right * direction.x + b.up * direction.y;
+                // The way the arc sweeps at this edge; the face on the side's first edge looks against it.
+                Vector3 sweep = a.up * direction.x - a.right * direction.y;
+                Vector3 facing = end == 0 ? -sweep : sweep;
+                Vector3 outerA = a.position + radialA * a.radius, outerB = b.position + radialB * b.radius;
+                Vector3 innerA = a.position + radialA * a.innerRadius, innerB = b.position + radialB * b.innerRadius;
+                int cell = CellId(shape, step, side);
+                // The side across the edge; a closed arc's last side meets its first.
+                int other = CellId(shape, step, (side + (end == 0 ? shape.sides - 1 : 1)) % shape.sides);
+                if (shape.HasCavity) AddClosingQuad(inside, innerA, innerB, outerB, outerA, facing, CsgSourceKind.CellFace, cell, other);
+                if (hollow) continue;
+                if (shape.HasCavity) AddClosingQuad(inside, a.position, b.position, innerB, innerA, facing, CsgSourceKind.CellFace, cell, other);
+                else AddClosingQuad(inside, a.position, b.position, outerB, outerA, facing, CsgSourceKind.CellFace, cell, other);
+            }
+    }
+
+    static void AddClosingQuad(List<CsgSourcePatch> target, Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector3 facing,
+        CsgSourceKind kind, int cell, int otherCell)
+    {
+        AddClosingTriangle(target, a, b, c, facing, kind, cell, otherCell);
+        AddClosingTriangle(target, a, c, d, facing, kind, cell, otherCell);
+    }
+
+    /// <summary>
+    /// A triangle of a face that only closes a cell, wound to face <paramref name="facing"/>.
+    /// <paramref name="otherCell"/> is the cell across a face between two cells.
+    /// </summary>
+    static void AddClosingTriangle(List<CsgSourcePatch> target, Vector3 a, Vector3 b, Vector3 c, Vector3 facing,
+        CsgSourceKind kind, int cell, int otherCell)
+    {
+        if (Vector3.Dot(Vector3.Cross(b - a, c - a), facing) < 0f) (b, c) = (c, b);
+        target.Add(new CsgSourcePatch
+        {
+            p0 = a, p1 = b, p2 = c, p3 = c,
+            n0 = facing, n1 = facing, n2 = facing, n3 = facing,
+            kind = kind,
+            cell = cell,
+            otherCell = otherCell,
+        });
+    }
+
+    static CsgSourcePatch QuadPatch(List<Vector3> verts, List<Vector3> normals, int i0, int i1, int i2, int i3,
+        int strip, int stripIndex, int surface, CsgSourceKind kind, int cell)
+    {
+        return new CsgSourcePatch
+        {
+            p0 = verts[i0], p1 = verts[i1], p2 = verts[i2], p3 = verts[i3],
+            n0 = normals[i0], n1 = normals[i1], n2 = normals[i2], n3 = normals[i3],
+            quad = true,
+            strip = strip,
+            stripIndex = stripIndex,
+            cellsA = 1,
+            cellsB = 1,
+            surface = surface,
+            kind = kind,
+            cell = cell,
+        };
+    }
+
+    static CsgSourcePatch TrianglePatch(List<Vector3> verts, List<Vector3> normals, int a, int b, int c,
+        int surface, CsgSourceKind kind, bool flat, int cell)
+    {
+        return new CsgSourcePatch
+        {
+            p0 = verts[a], p1 = verts[b], p2 = verts[c], p3 = verts[c],
+            n0 = normals[a], n1 = normals[b], n2 = normals[c], n3 = normals[c],
+            flat = flat,
+            surface = surface,
+            kind = kind,
+            cell = cell,
+        };
+    }
+#endif
 
     // ─── Spline sampling ────────────────────────────────────────
 

@@ -25,6 +25,8 @@ class GPWindowOverlay : Overlay
         "Per-primitive coefficient on the Grey Primitive Manager's vertex density. 1 = use as-is, 0 = no subdivision.");
     static readonly GUIContent k_Girth = new GUIContent("Base Girth",
         "Base radius of the pipe's circular cross-section, in local units.");
+    static readonly GUIContent k_ShellWidth = new GUIContent("Shell Width",
+        "Thickness of the pipe's wall, in local units. 0 = one surface with no thickness; above 0 the pipe gets an inner wall.");
     static readonly GUIContent k_Width = new GUIContent("Base Width",
         "Base width of the road's box cross-section, in local units.");
     static readonly GUIContent k_Height = new GUIContent("Base Height",
@@ -185,7 +187,7 @@ class GPWindowOverlay : Overlay
             EditorGUILayout.LabelField(Selection.count > 1 ? "Active Object Properties" : "Object Properties", s_header);
             DrawProperties(gp);
 
-            if (gp is Greybox || gp is Greyroad || gp is GreyBooleanResult || gp is GreyboxCompound)
+            if (gp is Greybox || gp is Greyroad || gp is Greypipe || gp is GreyBooleanResult || gp is GreyboxCompound)
             {
                 EditorGUILayout.LabelField("Boolean", s_header);
                 DrawBooleanFunctions(gp);
@@ -222,6 +224,11 @@ class GPWindowOverlay : Overlay
                 float girth = EditorGUILayout.FloatField(k_Girth, pipe.BaseGirth);
                 if (EditorGUI.EndChangeCheck())
                     Apply(pipe, "Greypipe Girth", () => pipe.BaseGirth = girth);
+
+                EditorGUI.BeginChangeCheck();
+                float shellWidth = EditorGUILayout.FloatField(k_ShellWidth, pipe.ShellWidth);
+                if (EditorGUI.EndChangeCheck())
+                    Apply(pipe, "Greypipe Shell Width", () => pipe.ShellWidth = shellWidth);
                 break;
 
             case Greyroad road:

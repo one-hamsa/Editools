@@ -19,9 +19,9 @@ using Editools.Geometry;
 /// bilinear (a, b) parameter space and meshed with the SAME grid a Greybox gives that face, so uncut
 /// regions match the source box exactly (even on distorted, non-planar faces) and the cut edge is
 /// clipped exactly. Surfaces without a box face (mesh-based inputs, frozen inner cuts) are meshed as a
-/// planar grid aligned to their longest outline edge. A Greyroad input (a road or a ledge) is curved:
-/// its solid is built from its rings, every fragment keeps the road's own normals and UVs, and only
-/// the part of the road near the other input goes through the CSG. The boolean is computed only in
+/// planar grid aligned to their longest outline edge. A Greyroad (a road or a ledge) or a Greypipe
+/// input is curved: its solid is built from its rings, every fragment keeps the input's own normals
+/// and UVs, and only the part of it near the other input goes through the CSG. The boolean is computed only in
 /// the editor (the result is serialized), so no CSG runs in a player build.
 /// </summary>
 public class GreyBooleanResult : GreyPrimitive
@@ -41,7 +41,7 @@ public class GreyBooleanResult : GreyPrimitive
     const int k_SubjectPartFaceBase  = 1000;
     const int k_OperatorPartFaceBase = 2000;
     const int k_PartFaceRange        = 1000; // parts beyond range / 6 fall back to the body tag
-    // A curved input (Greyroad) is tagged per source triangle: k_SourceBase + its index in _sources.
+    // A curved input (Greyroad, Greypipe) is tagged per source triangle: k_SourceBase + its index in _sources.
     // The role that triangle plays, one of the body / hidden / cut-level tags above, is stored there.
     const int k_SourceBase = 1 << 20;
     // Role of a cap that only closes the part of a curved Subject taking part in the CSG. Never in a baked solid.
@@ -164,9 +164,9 @@ public class GreyBooleanResult : GreyPrimitive
         _sourceSurfaces = 0;
         _sourceStrips = 0;
 
-        // A road cut once or several times in a row is computed from the road itself (see ComputeRoadChainSolid).
+        // A curved input cut once or several times in a row is computed from the input itself (see ComputeCurvedChainSolid).
         var chain = new List<GreyBooleanResult>(4);
-        if (TryGetRoadChain(chain, out Greyroad chainRoad)) return ComputeRoadChainSolid(chainRoad, chain);
+        if (TryGetCurvedChain(chain, out GreyPrimitive chainInput)) return ComputeCurvedChainSolid(chainInput, chain);
 
         bool cut = _operator != null && _operator != _subject;
 
@@ -219,8 +219,8 @@ public class GreyBooleanResult : GreyPrimitive
     }
 
     /// <summary>
-    /// Adds this result's own Operator. A road Operator is cut down to the part near
-    /// <paramref name="subjectForBounds"/>: CSG cost grows fast with the length of a road.
+    /// Adds this result's own Operator. A curved Operator is cut down to the part near
+    /// <paramref name="subjectForBounds"/>: CSG cost grows fast with the length of a road or a pipe.
     /// </summary>
     void AddOperatorPolygons(List<CsgPolygon> opPolys, GreyPrimitive subjectForBounds)
     {
@@ -236,8 +236,8 @@ public class GreyBooleanResult : GreyPrimitive
             _opPartLocal = new Vector3[opCompound.Parts.Count][];
             AddCompoundPolygons(opPolys, opCompound, k_OperatorBodyTag, 0, _opPartLocal);
         }
-        else if (_operator is Greyroad opRoad)
-            AddRoadPolygons(opPolys, opRoad, k_OperatorBodyTag, RegionAround(subjectForBounds), null);
+        else if (_operator.HasSolidPatches)
+            AddCurvedPolygons(opPolys, _operator, k_OperatorBodyTag, RegionAround(subjectForBounds), null, false);
         else
             AddMeshPolygons(opPolys, _operator, k_OperatorBodyTag);
     }
@@ -247,10 +247,10 @@ public class GreyBooleanResult : GreyPrimitive
         TryGetInputBounds(input, out Bounds bounds) ? new List<Bounds>(1) { bounds } : null;
 
     /// <summary>
-    /// True when this result's Subject is a road, or a chain of results that ends in a road
-    /// (road − A − B ...). Fills <paramref name="chain"/> with those results, innermost first, this one last.
+    /// True when this result's Subject is a curved input (a road or a pipe), or a chain of results that ends
+    /// in one (road − A − B ...). Fills <paramref name="chain"/> with those results, innermost first, this one last.
     /// </summary>
-    bool TryGetRoadChain(List<GreyBooleanResult> chain, out Greyroad road)
+    bool TryGetCurvedChain(List<GreyBooleanResult> chain, out GreyPrimitive input)
     {
         GreyPrimitive node = this;
         // The orchestrator rejects ownership cycles; the bound only keeps a corrupt scene from hanging the bake.
@@ -260,18 +260,22 @@ public class GreyBooleanResult : GreyPrimitive
             node = result._subject;
         }
         chain.Reverse();
-        road = node as Greyroad;
-        return road != null;
+        input = node;
+        // Legitimate filter: a deleted Subject ends the chain in nothing.
+        return input != null && input.HasSolidPatches;
     }
 
     /// <summary>
-    /// Solid of a road cut by every Operator of a chain, in order. CSG cost grows fast with the length
-    /// of a road, so the chain is not built on the inner result's whole solid: only the ring steps of
-    /// the road near any of the Operators are cut (closed off by internal caps), by each Operator in
-    /// turn, and the rest of the road joins the result untouched. An inner Operator's faces are frozen
-    /// to its cut level, exactly as <see cref="AddResultPolygons"/> freezes them.
+    /// Solid of a curved input (a road or a pipe) cut by every Operator of a chain, in order. CSG cost
+    /// grows fast with the length of such an input, so the chain is not built on the inner result's whole
+    /// solid: only the ring steps of the input near any of the Operators are cut (closed off by internal
+    /// caps), by each Operator in turn, and the rest of the input joins the result untouched. An input
+    /// given in cells (<see cref="CsgSourcePatch.cell"/>) is cut piece by piece (see
+    /// <see cref="SplitIntoPieces"/>), so the planes of one cell never split the surface of another. An
+    /// inner Operator's faces are frozen to its cut level, exactly as <see cref="AddResultPolygons"/>
+    /// freezes them.
     /// </summary>
-    CsgSolid ComputeRoadChainSolid(Greyroad road, List<GreyBooleanResult> chain)
+    CsgSolid ComputeCurvedChainSolid(GreyPrimitive input, List<GreyBooleanResult> chain)
     {
         var regions = new List<Bounds>(chain.Count);
         foreach (var level in chain)
@@ -279,30 +283,140 @@ public class GreyBooleanResult : GreyPrimitive
 
         var untouched = new List<CsgPolygon>();
         var subjectPolys = new List<CsgPolygon>();
-        AddRoadPolygons(subjectPolys, road, k_SubjectBodyTag, regions, untouched);
-        var solid = new CsgSolid(subjectPolys);
+        AddCurvedPolygons(subjectPolys, input, k_SubjectBodyTag, regions, untouched, true);
+
+        // The polygons of every level's Operator, in chain order; empty for a level without one.
+        var operators = new List<List<CsgPolygon>>(chain.Count);
+        for (int i = 0; i < chain.Count; i++)
+        {
+            var level = chain[i];
+            var opPolys = new List<CsgPolygon>();
+            operators.Add(opPolys);
+            if (!level.HasOperator) continue;
+            if (i == chain.Count - 1) AddOperatorPolygons(opPolys, input);
+            else if (level._operator.HasSolidPatches)
+                AddCurvedPolygons(opPolys, level._operator, k_OperatorBodyTag, RegionAround(input), null, false);
+            else AddMeshPolygons(opPolys, level._operator, k_OperatorBodyTag);
+        }
+
+        var pieces = SplitIntoPieces(subjectPolys, operators);
 
         for (int i = 0; i < chain.Count; i++)
         {
             var level = chain[i];
             if (!level.HasOperator) continue;
             bool own = i == chain.Count - 1;
-            var opPolys = new List<CsgPolygon>();
-            if (own) AddOperatorPolygons(opPolys, road);
-            else if (level._operator is Greyroad opRoad)
-                AddRoadPolygons(opPolys, opRoad, k_OperatorBodyTag, RegionAround(road), null);
-            else AddMeshPolygons(opPolys, level._operator, k_OperatorBodyTag);
+            var opPolys = operators[i];
 
-            if (opPolys.Count > 0) solid = CsgSolid.Subtract(solid, new CsgSolid(opPolys));
-            if (!own) solid = FreezeOperatorFaces(solid, k_CutLevelBase + i + 1);
+            if (opPolys.Count > 0)
+            {
+                var operatorSolid = new CsgSolid(opPolys);
+                Bounds operatorBounds = PolygonBounds(opPolys);
+                for (int p = 0; p < pieces.Count; p++)
+                {
+                    // A piece the Operator's bounds do not reach stays as it is.
+                    if (pieces[p].Count == 0 || !PolygonBounds(pieces[p]).Intersects(operatorBounds)) continue;
+                    pieces[p] = CsgSolid.Subtract(new CsgSolid(pieces[p]), operatorSolid).polygons;
+                }
+            }
+            if (own) continue;
+            for (int p = 0; p < pieces.Count; p++)
+                pieces[p] = FreezeOperatorFaces(new CsgSolid(pieces[p]), k_CutLevelBase + i + 1).polygons;
         }
 
-        // The internal caps closed the cut part of the road for the CSG only; the untouched part takes their place.
-        var all = new List<CsgPolygon>(solid.polygons.Count + untouched.Count);
-        foreach (var polygon in solid.polygons)
-            if (Role(polygon.tag) != k_InternalCapRole) all.Add(polygon);
+        // The internal caps and the faces between cells closed the pieces for the CSG only; the untouched
+        // part of the input takes the place of the caps.
+        var all = new List<CsgPolygon>(subjectPolys.Count + untouched.Count);
+        foreach (var piece in pieces)
+            foreach (var polygon in piece)
+                if (Role(polygon.tag) != k_InternalCapRole) all.Add(polygon);
         all.AddRange(untouched);
         return new CsgSolid(all);
+    }
+
+    // A cell face this close to the plane of an Operator face lies in it: ten times the CSG's own tolerance.
+    const float k_CoplanarTolerance = CsgPlane.Epsilon * 10f;
+    const float k_CoplanarRelativeTolerance = 5e-6f;
+
+    /// <summary>
+    /// The closed pieces a curved Subject is cut in, one by one: the whole input when it is one solid (a
+    /// road), its cells when it comes in cells (a pipe). The faces that close a cell are dropped after the
+    /// cut, which is right as long as the cut reaches the cells on both sides of one alike. It does not
+    /// where an Operator's face lies in the plane of such a face: one cell is then cut away up to it and
+    /// the other is left whole. Cells that share a face like that are joined into one piece, without the
+    /// face between them, so the Operator's face shows there.
+    /// </summary>
+    List<List<CsgPolygon>> SplitIntoPieces(List<CsgPolygon> subjectPolys, List<List<CsgPolygon>> operators)
+    {
+        // Joined cells point to the cell that stands for their piece.
+        using var joinedScope = DictionaryPool<int, int>.Get(out var joined);
+        foreach (var polygon in subjectPolys)
+        {
+            CsgSourcePatch patch = _sources[polygon.tag - k_SourceBase].patch;
+            if (patch.kind != CsgSourceKind.CellFace || !LiesOnOperatorFace(polygon, operators)) continue;
+            int a = PieceCell(joined, patch.cell), b = PieceCell(joined, patch.otherCell);
+            if (a != b) joined[a] = b;
+        }
+
+        var pieces = new List<List<CsgPolygon>>();
+        using var pieceScope = DictionaryPool<int, List<CsgPolygon>>.Get(out var pieceOfCell);
+        foreach (var polygon in subjectPolys)
+        {
+            CsgSourcePatch patch = _sources[polygon.tag - k_SourceBase].patch;
+            int cell = PieceCell(joined, patch.cell);
+            // A face between two cells of one piece lies inside the piece.
+            if (patch.kind == CsgSourceKind.CellFace && PieceCell(joined, patch.otherCell) == cell) continue;
+            if (!pieceOfCell.TryGetValue(cell, out var piece))
+            {
+                piece = new List<CsgPolygon>(16);
+                pieceOfCell.Add(cell, piece);
+                pieces.Add(piece);
+            }
+            piece.Add(polygon);
+        }
+        return pieces;
+    }
+
+    static int PieceCell(Dictionary<int, int> joined, int cell)
+    {
+        while (joined.TryGetValue(cell, out int next)) cell = next;
+        return cell;
+    }
+
+    /// <summary>True when a polygon lies in the plane of a face of one of the Operators, within reach of that face.</summary>
+    static bool LiesOnOperatorFace(CsgPolygon polygon, List<List<CsgPolygon>> operators)
+    {
+        Bounds bounds = new Bounds(polygon.verts[0], Vector3.zero);
+        float magnitude = 0f;
+        foreach (var vertex in polygon.verts)
+        {
+            bounds.Encapsulate(vertex);
+            magnitude = Mathf.Max(magnitude, Mathf.Abs(vertex.x), Mathf.Abs(vertex.y), Mathf.Abs(vertex.z));
+        }
+        float tolerance = k_CoplanarTolerance + k_CoplanarRelativeTolerance * magnitude;
+        bounds.Expand(tolerance * 2f);
+
+        foreach (var opPolys in operators)
+            foreach (var face in opPolys)
+            {
+                bool inPlane = true;
+                foreach (var vertex in polygon.verts)
+                    if (Mathf.Abs(Vector3.Dot(face.plane.normal, vertex) - face.plane.w) > tolerance) { inPlane = false; break; }
+                if (!inPlane) continue;
+                Bounds faceBounds = new Bounds(face.verts[0], Vector3.zero);
+                foreach (var vertex in face.verts) faceBounds.Encapsulate(vertex);
+                if (faceBounds.Intersects(bounds)) return true;
+            }
+        return false;
+    }
+
+    static Bounds PolygonBounds(List<CsgPolygon> polygons)
+    {
+        Bounds bounds = default;
+        bool any = false;
+        foreach (var polygon in polygons)
+            foreach (var vertex in polygon.verts) Grow(ref bounds, ref any, vertex);
+        return bounds;
     }
 
     bool HasOperator => _operator != null && _operator != _subject;
@@ -338,7 +452,7 @@ public class GreyBooleanResult : GreyPrimitive
         bounds = default;
         if (input == null) return false; // Deleted inputs contribute no geometry.
         Matrix4x4 toLocal = transform.worldToLocalMatrix * input.transform.localToWorldMatrix;
-        if (input is Greyroad road) return road.TryGetSolidBounds(toLocal, out bounds);
+        if (input.HasSolidPatches) return input.TryGetSolidBounds(toLocal, out bounds);
 
         bool any = false;
         if (input is Greybox box)
@@ -378,41 +492,47 @@ public class GreyBooleanResult : GreyPrimitive
     }
 
     /// <summary>
-    /// Adds a road's closed solid, built from its rings instead of its render mesh, so hidden faces and
-    /// gaps still give a closed shape. Every piece becomes a source, so the surface keeps the road's
-    /// normals and UVs. With <paramref name="regions"/> (bounds in this result's local space) only the part
-    /// of the road near any of them is added, as strips of quads the mesh pass rebuilds after the cut; the
-    /// rest goes to <paramref name="untouched"/> when given, else is left out.
+    /// Adds the closed solid of a curved input (a road or a pipe), built from its rings instead of its
+    /// render mesh, so hidden faces and gaps still give a closed shape. Every piece becomes a source, so the
+    /// surface keeps the input's normals and UVs. With <paramref name="regions"/> (bounds in this result's
+    /// local space) only the part of the input near any of them is added, as strips of quads the mesh pass
+    /// rebuilds after the cut; the rest goes to <paramref name="untouched"/> when given, else is left out.
+    /// With <paramref name="perCell"/> an input given in cells keeps the faces that close each cell, for a
+    /// caller that cuts the cells one by one; without it they are left out and the input is one solid.
     /// </summary>
-    void AddRoadPolygons(List<CsgPolygon> dst, Greyroad road, int role, List<Bounds> regions, List<CsgPolygon> untouched)
+    void AddCurvedPolygons(List<CsgPolygon> dst, GreyPrimitive input, int role, List<Bounds> regions, List<CsgPolygon> untouched,
+        bool perCell)
     {
-        Matrix4x4 toLocal = transform.worldToLocalMatrix * road.transform.localToWorldMatrix;
+        Matrix4x4 toLocal = transform.worldToLocalMatrix * input.transform.localToWorldMatrix;
         var inside = new List<CsgSourcePatch>();
         var outside = untouched != null ? new List<CsgSourcePatch>() : null;
         // A cutter's own rings are never seen, so it is sampled at the result's cell size: the cut it
         // leaves is then divided as evenly as the rest of the result.
         float density = ComputeEffectiveDensity();
         float ringSpacing = role == k_OperatorBodyTag && density > 0f ? 1f / density : 0f;
-        road.AddSolidPatches(toLocal, regions, IsDraftBake, ringSpacing, inside, outside);
+        input.AddSolidPatches(toLocal, regions, IsDraftBake, ringSpacing, inside, outside);
 
         int surfaceBase = _sourceSurfaces, stripBase = _sourceStrips;
-        _sourceSurfaces += 6;
+        _sourceSurfaces += MaxSolidSurfaces;
         foreach (var patch in inside) _sourceStrips = Mathf.Max(_sourceStrips, stripBase + patch.strip + 1);
         Matrix4x4 normalToLocal = toLocal.inverse.transpose;
-        bool reverse = ReversesWinding(road.transform);
-        AddSources(dst, inside, toLocal, normalToLocal, reverse, role, surfaceBase, stripBase);
-        if (outside != null) AddSources(untouched, outside, toLocal, normalToLocal, reverse, role, surfaceBase, stripBase);
+        bool reverse = ReversesWinding(input.transform);
+        AddSources(dst, inside, toLocal, normalToLocal, reverse, role, surfaceBase, stripBase, perCell);
+        if (outside != null) AddSources(untouched, outside, toLocal, normalToLocal, reverse, role, surfaceBase, stripBase, perCell);
     }
 
     void AddSources(List<CsgPolygon> dst, List<CsgSourcePatch> patches, Matrix4x4 toLocal, Matrix4x4 normalToLocal,
-        bool reverse, int role, int surfaceBase, int stripBase)
+        bool reverse, int role, int surfaceBase, int stripBase, bool perCell)
     {
         foreach (var source in patches)
         {
+            // The faces between cells lie inside the input when it is taken as one solid.
+            if (source.kind == CsgSourceKind.CellFace && !perCell) continue;
             // A hidden face still closes the solid; only the Subject's own hidden faces stay unrendered.
             int sourceRole = role;
             if (role == k_SubjectBodyTag && source.kind == CsgSourceKind.Hidden) sourceRole = k_HiddenSubjectFace;
-            else if (role == k_SubjectBodyTag && source.kind == CsgSourceKind.InternalCap) sourceRole = k_InternalCapRole;
+            else if (role == k_SubjectBodyTag && (source.kind == CsgSourceKind.InternalCap || source.kind == CsgSourceKind.CellFace))
+                sourceRole = k_InternalCapRole;
             AddSourcePolygons(dst, Transformed(source, toLocal, normalToLocal, reverse, surfaceBase, stripBase), sourceRole, reverse);
         }
     }
@@ -542,9 +662,9 @@ public class GreyBooleanResult : GreyPrimitive
             AddCompoundPolygons(dst, compound, tag, levelOffset, partFrames: null);
             return;
         }
-        if (src is Greyroad road)
+        if (src.HasSolidPatches)
         {
-            AddRoadPolygons(dst, road, tag, null, null);
+            AddCurvedPolygons(dst, src, tag, null, null, false);
             return;
         }
         var mf = src.GetComponent<MeshFilter>();
@@ -779,9 +899,24 @@ public class GreyBooleanResult : GreyPrimitive
             // untouched part comes as triangles, emitted as they are.
             var strips = new Dictionary<int, List<CsgPolygon>>();
             var stripOrder = new List<int>();
-            foreach (var polygon in curvedPolys)
+            // The triangles of each flat face (a pipe's cap), as indices into curvedPolys, by surface id.
+            var flatFaces = new Dictionary<int, List<int>>();
+            var flatOrder = new List<int>();
+            for (int i = 0; i < curvedPolys.Count; i++)
             {
+                var polygon = curvedPolys[i];
                 var source = _sources[polygon.tag - k_SourceBase];
+                if (!source.patch.quad && source.patch.flat)
+                {
+                    if (!flatFaces.TryGetValue(source.patch.surface, out var face))
+                    {
+                        face = new List<int>(16);
+                        flatFaces.Add(source.patch.surface, face);
+                        flatOrder.Add(source.patch.surface);
+                    }
+                    face.Add(i);
+                    continue;
+                }
                 if (!source.patch.quad)
                 {
                     int slot = split ? slotForLevel[RoleLevel(source.role, levels)] : 0;
@@ -802,6 +937,13 @@ public class GreyBooleanResult : GreyPrimitive
                 int role = _sources[fragments[0].tag - k_SourceBase].role;
                 int slot = split ? slotForLevel[RoleLevel(role, levels)] : 0;
                 EmitCurvedStrip(fragments, role, localToWorld, density, uvScale, sharedVertices, verts, normals, uvs, slotTris[slot]);
+            }
+            foreach (int surface in flatOrder)
+            {
+                var face = flatFaces[surface];
+                int role = _sources[curvedPolys[face[0]].tag - k_SourceBase].role;
+                int slot = split ? slotForLevel[RoleLevel(role, levels)] : 0;
+                EmitFlatFace(face, curvedPolys, localToWorld, density, uvScale, sharedVertices, verts, normals, uvs, slotTris[slot]);
             }
         }
 
@@ -898,6 +1040,49 @@ public class GreyBooleanResult : GreyPrimitive
     }
 
     /// <summary>
+    /// Emits one flat face of a curved input (a pipe's cap) from its CSG fragments. A face the cut did not
+    /// reach keeps the input's own triangles. A cut face is rebuilt as one planar surface, like any face
+    /// without a source box face, with the UVs of a cut; if that fails it keeps its exact fragments.
+    /// </summary>
+    void EmitFlatFace(List<int> face, List<CsgPolygon> polys, Matrix4x4 localToWorld, float density, float uvScale,
+        Dictionary<(Vector3, int), int> sharedVertices, List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<int> tris)
+    {
+        bool cut = false;
+        foreach (int index in face)
+            if (!IsWholeSourceTriangle(polys[index])) { cut = true; break; }
+        if (!cut)
+        {
+            foreach (int index in face)
+                EmitCurvedTriangle(polys[index], _sources[polys[index].tag - k_SourceBase], uvScale, sharedVertices, verts, normals, uvs, tris);
+            return;
+        }
+
+        if (TryMeshPlanarSurface(name, face, polys, localToWorld, SnapUnit(face, polys), density, uvScale,
+                verts, normals, uvs, tris, out string error)) return;
+
+        // Keep the exact solid intact if the face cannot be remeshed.
+        Debug.LogWarning($"[GreyBoolean] '{name}': {error} Using the exact source polygons for this face.", this);
+        foreach (int index in face)
+        {
+            var polygon = polys[index];
+            int first = verts.Count;
+            foreach (var vertex in polygon.verts) AddVert(vertex, polygon.plane.normal, uvScale, verts, normals, uvs);
+            for (int k = 1; k + 1 < polygon.verts.Count; k++)
+            { tris.Add(first); tris.Add(first + k); tris.Add(first + k + 1); }
+        }
+    }
+
+    /// <summary>True when a fragment of a curved input's triangle is that whole triangle, untouched by the cut.</summary>
+    bool IsWholeSourceTriangle(CsgPolygon polygon)
+    {
+        if (polygon.verts.Count != 3) return false;
+        CsgSourcePatch patch = _sources[polygon.tag - k_SourceBase].patch;
+        foreach (var vertex in polygon.verts)
+            if (vertex != patch.p0 && vertex != patch.p1 && vertex != patch.p2) return false;
+        return true;
+    }
+
+    /// <summary>
     /// Rebuilds the surface of one strip of quads of a curved input from its CSG fragments, the way a box
     /// face is rebuilt: see <see cref="TryMeshStrip"/>. A strip that cannot be rebuilt keeps its exact fragments.
     /// </summary>
@@ -921,12 +1106,12 @@ public class GreyBooleanResult : GreyPrimitive
             framed &= FaceFrame.TryCreate(patch.p0, patch.p1, patch.p2, patch.p3, out frames[patch.stripIndex]);
         }
 
-        string error = "A quad of a road surface is collapsed or folded.";
+        string error = "A quad of a curved surface is collapsed or folded.";
         if (framed && TryMeshStrip(fragments, frames, patches, present, role == k_SubjectBodyTag, localToWorld, density, uvScale,
                 sharedVertices, verts, normals, uvs, tris, out error)) return;
 
         // Keep the exact solid intact if the strip cannot be remeshed.
-        Debug.LogWarning($"[GreyBoolean] '{name}': {error} Using the exact source polygons for this road surface.", this);
+        Debug.LogWarning($"[GreyBoolean] '{name}': {error} Using the exact source polygons for this curved surface.", this);
         foreach (var polygon in fragments)
         {
             int first = verts.Count;
@@ -1003,7 +1188,7 @@ public class GreyBooleanResult : GreyPrimitive
             {
                 if (index > 0 && present[index - 1]) index--;
                 else if (index + 1 < frames.Length && present[index + 1]) index++;
-                else { error = "A grid point of a road surface lies outside its quads."; return false; }
+                else { error = "A grid point of a curved surface lies outside its quads."; return false; }
             }
             float a = Mathf.Clamp01(along - index), b = Mathf.Clamp01(point.y / lengthAcross);
             var frame = frames[index];

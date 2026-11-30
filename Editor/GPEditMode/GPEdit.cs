@@ -115,7 +115,7 @@ static partial class GPEdit
             Selection.selectionChanged += CancelPrimitiveClick;
             Undo.undoRedoPerformed += CancelPrimitiveClick;
             Undo.undoRedoPerformed += RebuildStaleSelectedGreyboxes;
-            GreyBooleanOrchestrator.FollowRoadRebuilds(true);
+            GreyBooleanOrchestrator.FollowSplineRebuilds(true);
             // Quick Transform's gizmos are drawn over Edit Mode's.
             QuickTransform.DrawOverEarlierHooks();
         }
@@ -139,7 +139,7 @@ static partial class GPEdit
             Selection.selectionChanged -= CancelPrimitiveClick;
             Undo.undoRedoPerformed -= CancelPrimitiveClick;
             Undo.undoRedoPerformed -= RebuildStaleSelectedGreyboxes;
-            GreyBooleanOrchestrator.FollowRoadRebuilds(false);
+            GreyBooleanOrchestrator.FollowSplineRebuilds(false);
             CancelPrimitiveClick();
         }
     }

@@ -566,6 +566,68 @@ public abstract class GreyPrimitive : MonoBehaviour
 
     /// <summary>Adds the primitives this one is built from (a Boolean Result's inputs, a compound's parts).</summary>
     protected virtual void CollectGeometryInputs(List<GreyPrimitive> inputs) { }
+
+    // ─── Curved Boolean input (editor bake) ──────────────────────
+
+    /// <summary>
+    /// True for a curved type (Greyroad, Greypipe). A Boolean builds such an input's solid from its rings
+    /// with <see cref="AddSolidPatches"/> instead of reading its render mesh, which may be open.
+    /// </summary>
+    internal virtual bool HasSolidPatches => false;
+
+    /// <summary>The <see cref="CsgSourcePatch.surface"/> ids of one input are below this.</summary>
+    internal const int MaxSolidSurfaces = 8;
+
+    /// <summary>
+    /// Adds the primitive's closed solid in local space, for a Boolean bake: every face, whether it is
+    /// rendered or not (a hidden face is marked, not left out). The ring steps near one of the
+    /// <paramref name="regions"/> (bounds in the space <paramref name="toRegion"/> maps local points into;
+    /// null = the whole primitive) go to <paramref name="inside"/> as strips of quads, closed off by
+    /// internal caps: the Boolean cuts those and rebuilds each strip's surface. The other steps go to
+    /// <paramref name="outside"/> as the render mesh's own triangles when given, else are left out.
+    /// A <paramref name="draft"/> keeps only the rings and sides the shape needs, for a bake repeated on
+    /// every event of an edit drag. A <paramref name="ringSpacing"/> (world units; 0 = the primitive's own
+    /// rings) asks for rings spaced evenly at about that distance, for a cutter whose own rings nobody sees.
+    /// </summary>
+    internal virtual void AddSolidPatches(Matrix4x4 toRegion, List<Bounds> regions, bool draft, float ringSpacing,
+        List<CsgSourcePatch> inside, List<CsgSourcePatch> outside) { }
+
+    /// <summary>
+    /// Bounds of the primitive's solid in the space <paramref name="toSpace"/> maps local points into.
+    /// False when it has no solid.
+    /// </summary>
+    internal virtual bool TryGetSolidBounds(Matrix4x4 toSpace, out Bounds bounds)
+    {
+        bounds = default;
+        return false;
+    }
+
+    /// <summary>
+    /// The ring steps whose bounds touch one of the regions, plus one step on each side so the internal
+    /// caps stay clear of whatever fills the regions. <paramref name="ringBounds"/> holds the bounds of
+    /// every ring, in the regions' space.
+    /// </summary>
+    protected static bool[] StepsNearRegions(Bounds[] ringBounds, List<Bounds> regions)
+    {
+        int steps = ringBounds.Length - 1;
+        var touching = new bool[steps];
+        foreach (Bounds given in regions)
+        {
+            Bounds region = given;
+            region.Expand(region.size.magnitude * 0.002f + 0.0004f);
+            for (int step = 0; step < steps; step++)
+            {
+                if (touching[step]) continue;
+                Bounds bounds = ringBounds[step];
+                bounds.Encapsulate(ringBounds[step + 1]);
+                touching[step] = bounds.Intersects(region);
+            }
+        }
+        var near = new bool[steps];
+        for (int step = 0; step < steps; step++)
+            near[step] = touching[step] || (step > 0 && touching[step - 1]) || (step < steps - 1 && touching[step + 1]);
+        return near;
+    }
     static readonly System.Collections.Generic.HashSet<GreyPrimitive> s_deferredPersist =
         new System.Collections.Generic.HashSet<GreyPrimitive>();
 
