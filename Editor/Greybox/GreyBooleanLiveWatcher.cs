@@ -92,6 +92,12 @@ static class GreyBooleanLiveWatcher
     {
         // Non-primitive selections and temporarily missing Boolean inputs have nothing to watch.
         if (prim == null || !visited.Add(prim.GetInstanceID())) return;
+        if (prim.HasBooleanCuts)
+        {
+            using var operatorsScope = ListPool<GreyPrimitive>.Get(out var operators);
+            prim.GetBooleanOperators(operators);
+            foreach (var op in operators) WatchPrimitive(op, visited, changed);
+        }
         if (prim is GreyBooleanResult result)
         {
             WatchPrimitive(result.Subject, visited, changed);
@@ -129,7 +135,7 @@ static class GreyBooleanLiveWatcher
         s_lastState[key] = state;
 
         if (geometryChanged && owner != null) changed.Add(owner);
-        if (scaleChanged && (owner != null || prim is GreyBooleanResult || prim is GreyboxCompound))
+        if (scaleChanged && (owner != null || prim is GreyBooleanResult || prim is GreyboxCompound || prim.HasBooleanCuts))
             changed.Add(prim);
     }
 

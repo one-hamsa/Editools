@@ -34,6 +34,23 @@ public enum GreyAutoConvexMode
     Off,
 }
 
+/// <summary>One Boolean cut of a grey primitive: an Operator subtracted from it, and the material of the faces it carves.</summary>
+[System.Serializable]
+public sealed class GreyBooleanCut
+{
+    [SerializeField]
+    [Tooltip("The Grey object subtracted from this one. It stops rendering while it cuts.")]
+    GreyPrimitive _operator;
+
+    [SerializeField]
+    [Tooltip("Optional material for the faces this Operator carves out. Empty = those faces keep the " +
+             "object's first material. Assigned = the object gets one more material slot holding it.")]
+    Material _cutMaterial;
+
+    public GreyPrimitive Operator { get => _operator; set => _operator = value; }
+    public Material CutMaterial { get => _cutMaterial; set => _cutMaterial = value; }
+}
+
 /// <summary>
 /// Base class for grey primitives. Owns the serialized mesh and exposes <see cref="RebuildMesh"/>;
 /// rebuilds run only when explicitly triggered — inspector change-check, scene tools, undo/redo,
@@ -134,14 +151,72 @@ public abstract class GreyPrimitive : MonoBehaviour
         // A convex collider cooks its hull on every mesh assignment; the drag-end rebuild decides.
         if (s_deferPersist) return false;
 #endif
-        return !_flipFaces && _booleanOperator == null && GreyGeometry.Owner(this) == null && ConvexHullStaysInsideShape;
+        return !_flipFaces && _booleanOperator == null && !HasBooleanCuts && GreyGeometry.Owner(this) == null
+            && ConvexHullStaysInsideShape;
     }
 
     // ─── Boolean ─────────────────────────────────────────────────
-    // Optional CSG subtraction. When set, this primitive is the Subject, the reference is the
-    // Operator, and a baked 'Boolean Result' parent holds Subject−Operator (see GreyBooleanResult /
-    // GreyBooleanOrchestrator). Lives on the base so any grey type — including a GreyBooleanResult —
-    // can be a Subject and be chained/booleaned further.
+    // Optional CSG subtraction, in place: the primitive keeps its object and shows its own shape minus
+    // every Operator of its cuts, in order (see GreyBooleanBake / GreyBooleanOrchestrator). Lives on the
+    // base so any grey type, including a GreyBooleanResult, can be cut.
+
+    [SerializeField, HideInInspector]
+    [Tooltip("The Operators subtracted from this object, in order, each with the material of the faces it carves. " +
+             "While the list is not empty the object shows the cut mesh. Edited by the Boolean controls.")]
+    List<GreyBooleanCut> _booleanCuts = new List<GreyBooleanCut>();
+
+    public IReadOnlyList<GreyBooleanCut> BooleanCuts => _booleanCuts;
+
+    /// <summary>True when this primitive shows its shape cut by Operators of its own.</summary>
+    public bool HasBooleanCuts => _booleanCuts.Count > 0;
+
+    /// <summary>True when <paramref name="op"/> is the Operator of one of this primitive's cuts.</summary>
+    public bool HasBooleanOperator(GreyPrimitive op)
+    {
+        // Legitimate filter: a cut whose Operator was deleted matches no primitive.
+        if (op == null) return false;
+        foreach (var cut in _booleanCuts)
+            if (cut.Operator == op) return true;
+        return false;
+    }
+
+    /// <summary>Appends the Operator of every cut, in order. A deleted Operator is appended as null.</summary>
+    public void GetBooleanOperators(List<GreyPrimitive> operators)
+    {
+        foreach (var cut in _booleanCuts) operators.Add(cut.Operator);
+    }
+
+    /// <summary>Adds a cut after the existing ones. The caller rebuilds the mesh.</summary>
+    public void AddBooleanCut(GreyPrimitive op, Material cutMaterial)
+    {
+        _booleanCuts.Add(new GreyBooleanCut { Operator = op, CutMaterial = cutMaterial });
+        InvalidateBooleanBake();
+    }
+
+    /// <summary>Removes the cut at <paramref name="index"/>. The caller rebuilds the mesh.</summary>
+    public void RemoveBooleanCutAt(int index)
+    {
+        _booleanCuts.RemoveAt(index);
+        InvalidateBooleanBake();
+    }
+
+    /// <summary>Removes every cut. The caller rebuilds the mesh.</summary>
+    public void ClearBooleanCuts()
+    {
+        _booleanCuts.Clear();
+        InvalidateBooleanBake();
+    }
+
+    void InvalidateBooleanBake()
+    {
+#if UNITY_EDITOR
+        _booleanBake?.Invalidate();
+#endif
+    }
+
+    // Booleans made before primitives were cut in place: this primitive is the Subject, the reference is
+    // the Operator, and a baked 'Boolean Result' parent holds Subject−Operator (see GreyBooleanResult).
+    // Read and kept up to date for those; new cuts use the list above.
 
     [SerializeField]
     [Tooltip("Optional Operator to subtract from this object. Drag any Grey object here (or use Pick). " +
@@ -189,13 +264,17 @@ public abstract class GreyPrimitive : MonoBehaviour
     int _colliderMeshOwnerId;
     public Mesh ColliderMesh => _colliderMesh;
 
-    /// <summary>True for types that bake a separate unsubdivided collider mesh (Greybox, boolean
-    /// result). False (the default) means the MeshCollider just uses the render mesh — Greypipe, Greyroad.</summary>
-    public virtual bool UsesColliderMesh => false;
+    /// <summary>True when this primitive bakes a separate unsubdivided collider mesh: its type always does
+    /// (Greybox, compound, Boolean Result), or it is cut by Operators. False means the MeshCollider just
+    /// uses the render mesh (an uncut Greypipe or Greyroad).</summary>
+    public bool UsesColliderMesh => AlwaysBakesColliderMesh || HasBooleanCuts;
+
+    /// <summary>True for types that bake a collider mesh whether they are cut or not.</summary>
+    protected virtual bool AlwaysBakesColliderMesh => false;
 
     // When true, ComputeEffectiveDensity returns 0 so GenerateMesh produces the minimal (collision) form.
     [System.NonSerialized] bool _suppressSubdivision;
-    protected bool SubdivisionSuppressed => _suppressSubdivision;
+    protected internal bool SubdivisionSuppressed => _suppressSubdivision;
 
 #if UNITY_EDITOR
     [System.NonSerialized] bool _meshIsLive;
@@ -260,9 +339,30 @@ public abstract class GreyPrimitive : MonoBehaviour
     {
 #if UNITY_EDITOR
         _meshIsLive = true;
+#else
+        // Operators are subtracted in the editor only; the serialized mesh is the cut one and stays.
+        if (HasBooleanCuts) return;
 #endif
         OnBeforeRebuild();
 
+#if UNITY_EDITOR
+        // A primitive with Operators re-cuts on every rebuild, too slow for each event of an edit drag.
+        // The scheduler takes the request and rebuilds the primitive later; only the mesh waits, and the
+        // scope's closing pass rebuilds it in any case.
+        if (s_deferPersist && HasBooleanCuts && CutBakeScheduler != null && CutBakeScheduler(this))
+            s_deferredPersist.Add(this);
+        else
+#endif
+            BakeMeshes();
+
+        OnAfterRebuild();
+#if UNITY_EDITOR
+        Rebuilt?.Invoke(this);
+#endif
+    }
+
+    void BakeMeshes()
+    {
 #if UNITY_EDITOR
         // During an interactive tool drag, regenerate the live mesh only — all AssetDatabase / prefab
         // persistence is deferred to drag end (see BeginDeferredPersist) so dragging a face doesn't
@@ -279,14 +379,14 @@ public abstract class GreyPrimitive : MonoBehaviour
 #else
         EnsureMesh();
 #endif
-        GenerateMesh(_mesh);
+        GenerateShownMesh(_mesh);
         _mesh.RecalculateBounds();
         ApplyPlanarUv(_mesh);
         ApplyFaceFlip(_mesh);
 
-        // Types that opt in (Greybox, GreyBooleanResult) bake an unsubdivided collider twin from the
-        // same inputs and feed it to the MeshCollider. Others (Greypipe, Greyroad) just point the
-        // collider at the render mesh — no separate bake.
+        // A primitive that bakes a collider mesh (see UsesColliderMesh) generates an unsubdivided twin
+        // from the same inputs and feeds it to the MeshCollider. Others just point the collider at the
+        // render mesh — no separate bake.
         Mesh colliderMesh = _mesh;
         if (UsesColliderMesh)
         {
@@ -294,7 +394,7 @@ public abstract class GreyPrimitive : MonoBehaviour
             EnsureColliderMesh();
 #endif
             _suppressSubdivision = true;
-            GenerateMesh(_colliderMesh);
+            GenerateShownMesh(_colliderMesh);
             _suppressSubdivision = false;
             _colliderMesh.RecalculateBounds();
             ApplyFaceFlip(_colliderMesh);
@@ -311,10 +411,19 @@ public abstract class GreyPrimitive : MonoBehaviour
 #if UNITY_EDITOR
         if (!s_deferPersist) PersistBakedMeshes();
 #endif
-        OnAfterRebuild();
+    }
+
+    /// <summary>Writes the mesh this primitive shows: its own shape, or that shape cut by its Operators.</summary>
+    void GenerateShownMesh(Mesh mesh)
+    {
 #if UNITY_EDITOR
-        Rebuilt?.Invoke(this);
+        if (HasBooleanCuts)
+        {
+            BooleanBake.GenerateMesh(mesh);
+            return;
+        }
 #endif
+        GenerateMesh(mesh);
     }
 
 #if UNITY_EDITOR
@@ -350,7 +459,7 @@ public abstract class GreyPrimitive : MonoBehaviour
 
     // ─── Subdivision ─────────────────────────────────────────────
 
-    protected float ComputeEffectiveDensity()
+    protected internal float ComputeEffectiveDensity()
     {
         if (_suppressSubdivision) return 0f;
         float multiplier = Mathf.Max(0f, _subdivisionMultiplier);
@@ -370,7 +479,7 @@ public abstract class GreyPrimitive : MonoBehaviour
     /// Cells along a surface of <paramref name="worldLength"/> (world units): one per unit at density 1,
     /// one cell at least. A density of 0 leaves the surface undivided.
     /// </summary>
-    protected static int Segments(float worldLength, float density) =>
+    protected internal static int Segments(float worldLength, float density) =>
         density > 0f ? Mathf.Max(1, Mathf.RoundToInt(worldLength * density)) : 1;
 
     // ─── Planar UV ───────────────────────────────────────────────
@@ -559,13 +668,62 @@ public abstract class GreyPrimitive : MonoBehaviour
     protected virtual bool UsesDraftDensity => false;
 
     /// <summary>
-    /// True while this primitive is meshed as a draft: a type that opts in (<see cref="UsesDraftDensity"/>),
-    /// during an edit (persistence deferred), with <see cref="DraftWhileDeferred"/> on.
+    /// True while this primitive is meshed as a draft: a type that opts in (<see cref="UsesDraftDensity"/>)
+    /// or a primitive cut by Operators, during an edit (persistence deferred), with
+    /// <see cref="DraftWhileDeferred"/> on.
     /// </summary>
-    protected bool IsDraftBake => s_deferPersist && UsesDraftDensity && DraftWhileDeferred;
+    protected internal bool IsDraftBake => s_deferPersist && (UsesDraftDensity || HasBooleanCuts) && DraftWhileDeferred;
 
-    /// <summary>Adds the primitives this one is built from (a Boolean Result's inputs, a compound's parts).</summary>
+    /// <summary>
+    /// Adds the primitives this type is built from (a Boolean Result's inputs, a compound's parts). The
+    /// Operators of the primitive's own cuts are not part of it; see <see cref="GetBooleanOperators"/>.
+    /// </summary>
     protected virtual void CollectGeometryInputs(List<GreyPrimitive> inputs) { }
+
+    // ─── Boolean bake (editor) ───────────────────────────────────
+
+    [System.NonSerialized] GreyBooleanBake _booleanBake;
+
+    /// <summary>The bake of this primitive's cut solid and mesh. Meaningful while <see cref="IsBooleanSolid"/>.</summary>
+    internal GreyBooleanBake BooleanBake => _booleanBake ??= new GreyBooleanBake(this);
+
+    /// <summary>
+    /// True when this primitive's solid is a baked cut (a primitive cut by Operators, a Boolean Result):
+    /// another Boolean that takes it as an input reads the bake, not the primitive's uncut shape.
+    /// </summary>
+    internal bool IsBooleanSolid => BooleanLevelCount > 0;
+
+    /// <summary>The primitive whose shape this one's cut levels are subtracted from: itself, or a Boolean Result's Subject.</summary>
+    internal virtual GreyPrimitive BooleanBase => this;
+
+    /// <summary>Number of cut levels <see cref="CollectBooleanLevels"/> adds.</summary>
+    internal virtual int BooleanLevelCount => _booleanCuts.Count;
+
+    /// <summary>Adds this primitive's own cut levels, in the order they are subtracted.</summary>
+    internal virtual void CollectBooleanLevels(List<GreyBooleanBake.Level> levels)
+    {
+        foreach (var cut in _booleanCuts)
+            levels.Add(new GreyBooleanBake.Level { op = cut.Operator, cuts = cut.Operator != null && cut.Operator != this });
+    }
+
+    /// <summary>Adds the cut material of each of this primitive's own cut levels, in the same order.</summary>
+    internal virtual void CollectOwnCutMaterials(List<Material> materials)
+    {
+        foreach (var cut in _booleanCuts) materials.Add(cut.CutMaterial);
+    }
+
+    /// <summary>The cut material of every cut level in this primitive's solid, innermost first.</summary>
+    public List<Material> CollectCutMaterials() => BooleanBake.CollectCutMaterials();
+
+    /// <summary>Writes this primitive's own uncut shape, for a bake that cuts it in place.</summary>
+    internal void GenerateOwnShape(Mesh mesh) => GenerateMesh(mesh);
+
+    /// <summary>
+    /// Decides whether the mesh of a primitive cut by Operators waits when it is rebuilt during an edit
+    /// (persistence deferred). Returns true when it takes the request: the caller skips the mesh, and the
+    /// scheduler rebuilds the primitive later. Set by the editor code that coalesces Boolean rebuilds.
+    /// </summary>
+    public static System.Func<GreyPrimitive, bool> CutBakeScheduler { get; set; }
 
     // ─── Curved Boolean input (editor bake) ──────────────────────
 
@@ -672,6 +830,7 @@ public abstract class GreyPrimitive : MonoBehaviour
         if (gp == null || !done.Add(gp)) return;
         var inputs = new List<GreyPrimitive>();
         gp.CollectGeometryInputs(inputs);
+        gp.GetBooleanOperators(inputs);
         foreach (var input in inputs)
             if (input != null && s_deferredPersist.Contains(input)) RebuildDeferred(input, done);
         gp.RebuildMesh();

@@ -145,7 +145,7 @@ public class Greybox : GreyPrimitive
     // the normalized projection — so >1 tiles it — instead of scaling the per-face UVs in GenerateMesh.
     protected override float PlanarUvMultiplier => _uvTileScale == 0f ? 1f : _uvTileScale;
 
-    public override bool UsesColliderMesh => true; // bakes a low-poly collider twin
+    protected override bool AlwaysBakesColliderMesh => true; // bakes a low-poly collider twin
 
     // Both relative to the corner bounds diagonal.
     // How far a corner of another face may sit in front of a face's plane.

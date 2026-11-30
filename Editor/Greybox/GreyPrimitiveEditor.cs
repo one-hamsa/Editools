@@ -7,10 +7,24 @@ using UnityEngine.Pool;
 public class GreyPrimitiveEditor : Editor
 {
     static readonly GUIContent s_booleanLabel = new GUIContent(
-        "Boolean",
-        "Grey object to subtract from this one: a primitive, a linked group or a Boolean Result. Drag it here " +
-        "or use Pick. Creates a Boolean Result that holds both inputs. An Operator already used by another " +
-        "Boolean stays in place and is shared. Clear the field to undo this Boolean only.");
+        "Add Operator",
+        "Grey object to subtract from this one: a primitive, a linked group or another Boolean. Drag it here or " +
+        "use Pick. This object stays, shows the cut and gets 'Boolean' in its name; the Operator moves under it " +
+        "and stops rendering. An Operator already used by another Boolean stays in place and is shared.");
+
+    static readonly GUIContent s_operatorLabel = new GUIContent(
+        "Operator",
+        "A Grey object subtracted from this one, with the material of the faces it cuts (empty = this object's " +
+        "first material). Choose another object to replace it, or None to remove it.");
+
+    static readonly GUIContent s_removeCutLabel = new GUIContent(
+        "X",
+        "Remove this Operator. It moves out next to this object and renders again.");
+
+    static readonly GUIContent s_resultOperatorLabel = new GUIContent(
+        "Result Operator",
+        "The Operator of the Boolean Result this object is the Subject of. Clear the field to undo that Boolean " +
+        "only. Add further Operators on the Boolean Result itself.");
 
     static readonly GUIContent s_cutMaterialLabel = new GUIContent(
         "Cut Material",
@@ -125,7 +139,7 @@ public class GreyPrimitiveEditor : Editor
             foreach (var t in targets)
                 if (t is Greybox g) RecenterGreyboxPivot(g);
 
-        if ((prim is GreyBooleanResult || GreyGeometry.Owner(prim) != null) && GUILayout.Button(ExplodeLabel))
+        if ((prim is GreyBooleanResult || prim.HasBooleanCuts || GreyGeometry.Owner(prim) != null) && GUILayout.Button(ExplodeLabel))
         {
             // One target can sit inside another target's tree, which the first Explode already destroyed.
             foreach (var t in targets)
@@ -241,50 +255,116 @@ public class GreyPrimitiveEditor : Editor
         EditorUtility.SetDirty(gb);
     }
 
-    // The Boolean field is exposed on Greybox, Greyroad (roads and ledges), Greypipe and Boolean Results
-    // (so it can be chained). Drawn with a Pick button beside it.
+    // The Boolean controls are exposed on Greybox, Greyroad (roads and ledges), Greypipe, linked groups and
+    // Boolean Results, for one selected object.
     void DrawBooleanRow()
     {
-        if (!(target is Greybox) && !(target is Greyroad) && !(target is Greypipe) && !(target is GreyBooleanResult)
-            && !(target is GreyboxCompound)) return;
+        if (targets.Length == 1 && SupportsBoolean((GreyPrimitive)target)) DrawBooleanControls((GreyPrimitive)target);
+    }
 
-        var subject = GreyBooleanOrchestrator.EditSubject((GreyPrimitive)target);
-        var settings = subject == target ? serializedObject : new SerializedObject(subject);
-        if (settings != serializedObject) settings.Update();
-        var prop = settings.FindProperty("_booleanOperator");
-        EditorGUI.BeginChangeCheck();
-        DrawBooleanInput(settings, subject, s_booleanLabel);
-        if (prop.objectReferenceValue != null)
-            EditorGUILayout.PropertyField(settings.FindProperty("_booleanCutMaterial"), s_cutMaterialLabel);
-        bool changed = EditorGUI.EndChangeCheck();
-        if (settings != serializedObject && changed)
+    internal static bool SupportsBoolean(GreyPrimitive primitive) =>
+        primitive is Greybox || primitive is Greyroad || primitive is Greypipe || primitive is GreyBooleanResult
+        || primitive is GreyboxCompound;
+
+    /// <summary>
+    /// Draws the Operators that cut the selected primitive's cut target (see
+    /// <see cref="GreyBooleanOrchestrator.CutTarget"/>), one row each, and the row that adds one. A Subject
+    /// inside a Boolean Result also gets the Operator field of that result. Every change is applied at once.
+    /// </summary>
+    static void DrawBooleanControls(GreyPrimitive selected)
+    {
+        var subject = GreyBooleanOrchestrator.EditSubject(selected);
+        if (subject.BooleanOperator != null) DrawResultOperator(subject);
+
+        var target = GreyBooleanOrchestrator.CutTarget(selected);
+        var cuts = target.BooleanCuts;
+        for (int i = 0; i < cuts.Count; i++)
         {
-            settings.ApplyModifiedProperties();
-            GreyBooleanOrchestrator.Sync(subject);
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                var current = cuts[i].Operator;
+                EditorGUI.BeginChangeCheck();
+                var chosen = EditorGUILayout.ObjectField(s_operatorLabel, current != null ? current.gameObject : null,
+                    typeof(GameObject), true) as GameObject;
+                if (EditorGUI.EndChangeCheck())
+                {
+                    var picked = GreyBooleanOrchestrator.ResolveObject(chosen);
+                    // An object that is no Grey object is not an Operator; the row stays as it is.
+                    if (chosen == null || (picked != null && picked != current))
+                    {
+                        GreyBooleanOrchestrator.RemoveCut(target, i);
+                        if (picked != null) GreyBooleanOrchestrator.AddCut(target, picked);
+                        GUIUtility.ExitGUI();
+                    }
+                }
+
+                EditorGUI.BeginChangeCheck();
+                var material = EditorGUILayout.ObjectField(cuts[i].CutMaterial, typeof(Material), false,
+                    GUILayout.Width(90f)) as Material;
+                if (EditorGUI.EndChangeCheck())
+                {
+                    GreyBooleanOrchestrator.SetCutMaterial(target, i, material);
+                    GUIUtility.ExitGUI();
+                }
+
+                if (GUILayout.Button(s_removeCutLabel, GUILayout.Width(22f)))
+                {
+                    GreyBooleanOrchestrator.RemoveCut(target, i);
+                    GUIUtility.ExitGUI();
+                }
+            }
+        }
+
+        DrawAddOperator(selected);
+    }
+
+    /// <summary>The button that starts picking an Operator for the selected primitive in the Scene View or Hierarchy.</summary>
+    internal static void DrawPickButton(GreyPrimitive selected, params GUILayoutOption[] options)
+    {
+        var subject = GreyBooleanOrchestrator.EditSubject(selected);
+        bool picking = GreyBooleanPicker.IsPicking && GreyBooleanPicker.PickingSubject == subject;
+        if (GUILayout.Button(picking ? s_pickingLabel : s_pickLabel, options)) GreyBooleanPicker.Begin(subject);
+    }
+
+    // The row that adds an Operator to the selected primitive's cut target: a field to drop a Grey object
+    // on, and the Pick button.
+    static void DrawAddOperator(GreyPrimitive selected)
+    {
+        using (new EditorGUILayout.HorizontalScope())
+        {
+            EditorGUI.BeginChangeCheck();
+            var dropped = EditorGUILayout.ObjectField(s_booleanLabel, null, typeof(GameObject), true) as GameObject;
+            if (EditorGUI.EndChangeCheck())
+            {
+                var picked = GreyBooleanOrchestrator.ResolveObject(dropped);
+                if (picked != null)
+                {
+                    GreyBooleanOrchestrator.AddCut(selected, picked);
+                    GUIUtility.ExitGUI();
+                }
+            }
+            DrawPickButton(selected, GUILayout.Width(64f));
         }
     }
 
-    internal static bool DrawBooleanInput(SerializedObject settings, GreyPrimitive subject, GUIContent label)
+    // The Operator and the cut material of a Boolean Result, which are fields of its Subject.
+    static void DrawResultOperator(GreyPrimitive subject)
     {
+        using var settings = new SerializedObject(subject);
         var prop = settings.FindProperty("_booleanOperator");
         EditorGUI.BeginChangeCheck();
-        using (new EditorGUILayout.HorizontalScope())
+        var current = prop.objectReferenceValue as GreyPrimitive;
+        var chosen = EditorGUILayout.ObjectField(s_resultOperatorLabel, current != null ? current.gameObject : null,
+            typeof(GameObject), true) as GameObject;
+        if (EditorGUI.EndChangeCheck())
         {
-            var current = prop.objectReferenceValue as GreyPrimitive;
-            EditorGUI.showMixedValue = prop.hasMultipleDifferentValues;
-            EditorGUI.BeginChangeCheck();
-            var selected = EditorGUILayout.ObjectField(label, current != null ? current.gameObject : null,
-                typeof(GameObject), true) as GameObject;
-            if (EditorGUI.EndChangeCheck())
-            {
-                var picked = GreyBooleanOrchestrator.ResolveObject(selected);
-                if (selected == null || picked != null) prop.objectReferenceValue = picked;
-            }
-            EditorGUI.showMixedValue = false;
-            bool picking = GreyBooleanPicker.IsPicking && GreyBooleanPicker.PickingSubject == subject;
-            if (GUILayout.Button(picking ? s_pickingLabel : s_pickLabel, GUILayout.Width(64f))) GreyBooleanPicker.Begin(subject);
+            var picked = GreyBooleanOrchestrator.ResolveObject(chosen);
+            if (chosen == null || picked != null) prop.objectReferenceValue = picked;
         }
-        return EditorGUI.EndChangeCheck();
+        EditorGUILayout.PropertyField(settings.FindProperty("_booleanCutMaterial"), s_cutMaterialLabel);
+        if (!settings.ApplyModifiedProperties()) return;
+        GreyBooleanOrchestrator.Sync(subject);
+        GreyBooleanOrchestrator.ReBakeFrom(subject);
     }
 
     void RebuildAndSyncTargets()

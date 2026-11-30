@@ -9,7 +9,7 @@ public class GreyboxCompound : GreyPrimitive
     List<GreyPrimitive> _parts = new List<GreyPrimitive>();
 
     public List<GreyPrimitive> Parts => _parts;
-    public override bool UsesColliderMesh => true;
+    protected override bool AlwaysBakesColliderMesh => true;
 
     protected override void ResetToDefaults() => _parts.Clear();
 
@@ -40,8 +40,12 @@ public class GreyboxCompound : GreyPrimitive
 public static class GreyGeometry
 {
     public static bool Owns(GreyPrimitive owner, GreyPrimitive input)
-        => owner is GreyBooleanResult result ? result.Subject == input || result.Operator == input
+    {
+        // Any primitive owns the Operators of its own cuts.
+        if (owner.HasBooleanOperator(input)) return true;
+        return owner is GreyBooleanResult result ? result.Subject == input || result.Operator == input
             : owner is GreyboxCompound compound && compound.Parts.Contains(input);
+    }
 
     public static GreyPrimitive Owner(GreyPrimitive input)
     {
@@ -76,6 +80,7 @@ public static class GreyGeometry
             var node = pending[i];
             if (node == null || !visited.Add(node.GetInstanceID())) continue;
             if (node == input) return true;
+            node.GetBooleanOperators(pending);
             if (node is GreyBooleanResult result) { pending.Add(result.Subject); pending.Add(result.Operator); }
             else if (node is GreyboxCompound compound) pending.AddRange(compound.Parts);
         }

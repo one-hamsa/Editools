@@ -1000,8 +1000,50 @@ the hidden seam. A face stays hidden while another live neighbour still shares i
 The original parent/child seam format remains supported alongside multiple face welds,
 which allow a subdivided group to stay connected around loops.
 
-Boolean geometry has explicit ownership: a primitive, a `GreyboxCompound` union of inputs,
-or a `GreyBooleanResult` subtraction. Weld connectivity and organizational folders do not
+**Cuts in place.** A Boolean lives on the object it cuts. Every `GreyPrimitive` has a list of cuts
+(`BooleanCuts`: an Operator and a cut material each). While the list is not empty the object shows
+its own shape minus every Operator, in list order, and has " Boolean" appended to its name. No
+object is created.
+- **Adding:** the Add Operator field or Pick in the Inspector, or Pick in the Scene View panel (the
+  panel has no other Boolean control; the Operators, cut materials and Explode are in the Inspector).
+  While picking, a left click in the Scene View only picks: it is taken in `SceneView.beforeSceneGui`,
+  accepts a Grey object that can cut the target (`CanAddCut`) and is ignored on anything else, and
+  Edit Mode draws and handles nothing (`GreyBooleanPicker`). Either one
+  `GreyBooleanOrchestrator.AddCut`. The Operator moves under the object as a child, keeps its world
+  shape and stops rendering. One that another Boolean or group already uses stays where it is and
+  is shared. A box of a linked group is cut as its group (`GreyboxCompound`), which then shows the
+  cut mesh in place of its parts.
+- **Removing:** the X of a row, or None in its field, calls `RemoveCut`: the Operator moves out
+  next to the object and renders again. Without cuts left the object has its own mesh, its name
+  and one material slot back. Choosing another object in a row replaces the Operator (removed,
+  then added last).
+- **Bake:** `GreyBooleanBake` (one per primitive, editor only) computes the solid and the mesh for
+  both kinds of Boolean. `GreyPrimitive.RebuildMesh` writes the cut mesh instead of the type's own
+  whenever the primitive has cuts, and bakes a collider mesh for it (`UsesColliderMesh` is true for
+  a cut pipe or road). In a player build a cut primitive keeps its serialized mesh.
+- **Levels:** each cut is one cut level with its own material slot, as with nested results. A box is
+  cut by one Operator after the other; the faces of every Operator but the last are frozen to its
+  level before the next cut. A road or a pipe is cut by all of them in one pass
+  (`ComputeCurvedChainSolid`).
+- **As an input:** a cut primitive used as an Operator, as a part of a group or as the Subject of a
+  Boolean Result is read from its bake (`IsBooleanSolid`), not from its uncut shape.
+- **Ownership:** a primitive owns the Operators of its cuts (`GreyGeometry.Owns`,
+  `HasBooleanOperator`), so consumers, visibility, re-bakes and the live watcher treat it as they
+  treat a Boolean Result.
+- **Edit drags:** a cut primitive re-cuts on every rebuild. While persistence is deferred its mesh
+  waits (`GreyPrimitive.CutBakeScheduler`, set by the orchestrator) and is rebuilt by the coalesced
+  pass as a draft; the closing pass rebuilds it in full. Its `OnAfterRebuild` and `Rebuilt` still run
+  on every rebuild, so ledges, links and shared splines follow at once.
+- **Operators move with the object,** because they are its children.
+- **Booleans made before this** are a `GreyBooleanResult` parent holding a Subject and an Operator,
+  possibly nested. They are not converted and are not re-baked on load; they re-bake through the same
+  `GreyBooleanBake` when edited. The Subject inside one shows a Result Operator field for that
+  Boolean. A new Operator for such a Boolean is added as a cut of its outermost result
+  (`CutTarget`), so nothing new is nested. Nothing creates a `GreyBooleanResult` for an object that
+  has none.
+
+Boolean geometry has explicit ownership: a primitive with its own cuts, a `GreyboxCompound` union
+of inputs, or a `GreyBooleanResult` subtraction. Weld connectivity and organizational folders do not
 replace input membership. Creating either Boolean input from a linked box includes the whole
 connected group and reuses its existing exclusive folder. Picking or dragging that folder
 also resolves its linked group. A consumed input is hidden recursively, including colliders;
@@ -1051,11 +1093,12 @@ Outside an edit a re-cut is immediate, as before. Edit Mode drags re-apply on a 
 it changes Ctrl, Shift or Alt (`GPEdit.DragModifiersChanged`): a held key repeats its KeyDown many
 times a second, and each repeat used to rebuild the dragged primitive and re-cut its Booleans.
 
-Explode Boolean (Inspector, and the Scene View panel on a Boolean Result) dissolves the whole
-tree containing the selection in one Undo step. Every input returns to the outermost result's
-parent with its renderer and collider enabled and its operator cleared. Results and compounds
-are deleted, linked boxes keep their welds and are regrouped into a link folder, and operators
-also consumed by other Booleans stay with those Booleans.
+Explode Boolean (Inspector, on a cut object, a Boolean Result or one of their inputs)
+dissolves the whole tree containing the selection in one Undo step. Every input returns to the
+parent of the outermost Boolean with its renderer and collider enabled and its operator cleared.
+A primitive cut in place stays, loses its cuts and gets its own mesh and name back. Results and
+compounds are deleted, linked boxes keep their welds and are regrouped into a link folder, and
+operators also consumed by other Booleans stay with those Booleans.
 
 Groups accept primitives and nested Boolean results. CSG uses exact source solids, including
 closed box faces even when their rendered seam is hidden, and retains nested subject cut

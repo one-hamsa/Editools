@@ -265,7 +265,8 @@ static partial class GPEdit
         Event e = Event.current;
         var gp = SelectedPrimitive;
 
-        if (!Enabled || gp == null)
+        // While a Boolean Operator is being picked, the Scene View only picks: no handles, no clicks.
+        if (!Enabled || gp == null || GreyBooleanPicker.IsPicking)
         {
             CancelPrimitiveClick();
             return;

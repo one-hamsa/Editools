@@ -942,7 +942,8 @@ static partial class GPEdit
         int seamFaces = GreyboxSeamFaceMask(gb);
         Color tint = operandIndex <= 0 ? Color.white
             : Color.HSVToRGB(Mathf.Repeat(0.55f + (operandIndex - 1) * 0.618034f, 1f), 0.4f, 1f);
-        float outlineWidth = operandIndex >= 0 && gb.GetComponentInParent<GreyBooleanResult>() != null && (hoverFace >= 0 || hoverEdge >= 0) ? 1.6f : 0f;
+        bool inBoolean = gb.HasBooleanCuts || GreyGeometry.Owner(gb) != null || gb.GetComponentInParent<GreyBooleanResult>() != null;
+        float outlineWidth = operandIndex >= 0 && inBoolean && (hoverFace >= 0 || hoverEdge >= 0) ? 1.6f : 0f;
 
         int selectedFaces = 0, selectedEdges = 0, selectedVertices = 0;
         foreach (var element in s_subSelection)

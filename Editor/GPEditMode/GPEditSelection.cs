@@ -11,6 +11,13 @@ static partial class GPEdit
     {
         // Empty Boolean inputs and non-primitive selections are valid.
         if (primitive == null || !visited.Add(primitive.GetInstanceID())) return;
+        // The Operators of a primitive cut in place are edited with it.
+        if (primitive.HasBooleanCuts)
+        {
+            using var operatorsScope = ListPool<GreyPrimitive>.Get(out var operators);
+            primitive.GetBooleanOperators(operators);
+            foreach (var op in operators) CollectEditablePrimitives(op, targets, visited);
+        }
         if (primitive is GreyBooleanResult result)
         {
             CollectEditablePrimitives(result.Subject, targets, visited);

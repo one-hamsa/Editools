@@ -49,9 +49,9 @@ class GPWindowOverlay : Overlay
         "Free the first vertex from the pipe it is linked to. The pipe keeps its shape.");
     static readonly GUIContent k_UnlinkPipeEnd = new GUIContent("Unlink End",
         "Free the last vertex from the pipe it is linked to. The pipe keeps its shape.");
-    static readonly GUIContent k_Boolean = new GUIContent("Operator",
-        "Grey object to subtract from this one: a primitive, a linked group or a Boolean Result. Creates a " +
-        "Boolean Result that holds both inputs. An Operator already used by another Boolean stays in place and is shared.");
+    static readonly GUIContent k_Operator = new GUIContent("Operator",
+        "Pick a Grey object to subtract from this one. The Operators it already has, their cut materials and " +
+        "Explode are in the Inspector.");
     static readonly GUIContent k_Edit = new GUIContent("Edit",
         "Toggle Grey Primitive Edit Mode for all Grey Primitives this session (Alt+~).");
 
@@ -351,18 +351,11 @@ class GPWindowOverlay : Overlay
 
     static void DrawBooleanFunctions(GreyPrimitive gp)
     {
-        var subject = GreyBooleanOrchestrator.EditSubject(gp);
-        var so = new SerializedObject(subject);
-        so.Update();
-        bool changed = GreyPrimitiveEditor.DrawBooleanInput(so, subject, k_Boolean);
-        so.ApplyModifiedProperties();
-        if (changed) GreyPrimitiveEditor.RebuildPrimitiveAndDependents(subject);
-
-        var result = gp as GreyBooleanResult;
-        if (result != null && GUILayout.Button(GreyPrimitiveEditor.ExplodeLabel))
+        // The panel only starts a pick; the Operators and Explode are in the Inspector.
+        using (new EditorGUILayout.HorizontalScope())
         {
-            GreyBooleanOrchestrator.Explode(result);
-            GUIUtility.ExitGUI();
+            EditorGUILayout.PrefixLabel(k_Operator);
+            GreyPrimitiveEditor.DrawPickButton(gp);
         }
     }
 
