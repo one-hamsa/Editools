@@ -31,12 +31,6 @@ class GPWindowOverlay : Overlay
         "Base width of the road's box cross-section, in local units.");
     static readonly GUIContent k_Height = new GUIContent("Base Height",
         "Base height (thickness) of the road's box cross-section, in local units.");
-    static readonly GUIContent k_SplineSmoothing = new GUIContent("Spline Smooth",
-        "Smooth the road path through every vertex without narrowing it. 0 = authored Beziers; 1 = natural cubic.");
-    static readonly GUIContent k_LedgeLeft = new GUIContent("Left",
-        "Create a ledge along the whole left edge of this road. RMB-drag along an edge in Edit Mode for a partial one.");
-    static readonly GUIContent k_LedgeRight = new GUIContent("Right",
-        "Create a ledge along the whole right edge of this road. RMB-drag along an edge in Edit Mode for a partial one.");
     static readonly GUIContent k_UnlinkLedge = new GUIContent("Unlink",
         "Turn this ledge into a normal road on its current path. It stops following the source road.");
     static readonly GUIContent k_LinkEnd = new GUIContent("Link",
@@ -47,6 +41,14 @@ class GPWindowOverlay : Overlay
         "Free the first vertex from the road it is linked to. The road keeps its shape.");
     static readonly GUIContent k_UnlinkEnd = new GUIContent("Unlink End",
         "Free the last vertex from the road it is linked to. The road keeps its shape.");
+    static readonly GUIContent k_LinkPipeEnd = new GUIContent("Link",
+        "Link the selected first or last vertex (Edit Mode) to another pipe: click Link, then click that pipe. " +
+        "The vertex moves to the nearest point on the pipe's spline and follows it.");
+    static readonly GUIContent k_CancelPipeLink = new GUIContent("Cancel", "Stop picking a pipe to link to (Esc).");
+    static readonly GUIContent k_UnlinkPipeStart = new GUIContent("Unlink Start",
+        "Free the first vertex from the pipe it is linked to. The pipe keeps its shape.");
+    static readonly GUIContent k_UnlinkPipeEnd = new GUIContent("Unlink End",
+        "Free the last vertex from the pipe it is linked to. The pipe keeps its shape.");
     static readonly GUIContent k_Boolean = new GUIContent("Operator",
         "Grey object to subtract from this one: a primitive, a linked group or a Boolean Result. Creates a " +
         "Boolean Result that holds both inputs. An Operator already used by another Boolean stays in place and is shared.");
@@ -229,6 +231,8 @@ class GPWindowOverlay : Overlay
                 float shellWidth = EditorGUILayout.FloatField(k_ShellWidth, pipe.ShellWidth);
                 if (EditorGUI.EndChangeCheck())
                     Apply(pipe, "Greypipe Shell Width", () => pipe.ShellWidth = shellWidth);
+
+                DrawPipeLinkFunctions(pipe);
                 break;
 
             case Greyroad road:
@@ -238,19 +242,13 @@ class GPWindowOverlay : Overlay
                 if (EditorGUI.EndChangeCheck())
                     Apply(road, "Greyroad Size", () => { road.BaseWidth = width; road.BaseHeight = height; });
 
-                // A ledge takes its path from the source road, so it has no smoothing.
-                if (!road.IsLedge)
+                // A ledge hides and shows faces with MMB on its face handles, and follows its source instead of linking.
+                if (road.IsLedge) DrawLedgeFunctions(road);
+                else
                 {
-                    EditorGUI.BeginChangeCheck();
-                    float smoothing = EditorGUILayout.Slider(k_SplineSmoothing, road.SplineSmoothing, 0f, 1f);
-                    if (EditorGUI.EndChangeCheck())
-                        Apply(road, "Greyroad Spline Smoothing", () => road.SplineSmoothing = smoothing);
+                    DrawRoadFaces(road);
+                    DrawRoadLinkFunctions(road);
                 }
-
-                // A ledge hides and shows faces with MMB on its face handles.
-                if (!road.IsLedge) DrawRoadFaces(road);
-                DrawLedgeFunctions(road);
-                if (!road.IsLedge) DrawRoadLinkFunctions(road);
                 break;
         }
     }
@@ -276,31 +274,13 @@ class GPWindowOverlay : Overlay
         }
     }
 
-    static void DrawLedgeFunctions(Greyroad road)
+    static void DrawLedgeFunctions(Greyroad ledge)
     {
-        EditorGUILayout.LabelField(road.IsLedge ? "Ledge" : "Add Ledge", EditorStyles.miniBoldLabel);
-        if (road.IsLedge)
+        EditorGUILayout.LabelField("Ledge", EditorStyles.miniBoldLabel);
+        if (GUILayout.Button(k_UnlinkLedge))
         {
-            if (GUILayout.Button(k_UnlinkLedge))
-            {
-                GPEdit.UnlinkLedge(road);
-                GUIUtility.ExitGUI();
-            }
-            return;
-        }
-
-        using (new EditorGUILayout.HorizontalScope())
-        {
-            if (GUILayout.Button(k_LedgeLeft))
-            {
-                GPEdit.CreateFullLedge(road, -1);
-                GUIUtility.ExitGUI();
-            }
-            if (GUILayout.Button(k_LedgeRight))
-            {
-                GPEdit.CreateFullLedge(road, 1);
-                GUIUtility.ExitGUI();
-            }
+            GPEdit.UnlinkLedge(ledge);
+            GUIUtility.ExitGUI();
         }
     }
 
@@ -331,6 +311,39 @@ class GPWindowOverlay : Overlay
             if (road.IsEndBranch && GUILayout.Button(k_UnlinkEnd))
             {
                 GPEdit.UnlinkBranch(road, true);
+                GUIUtility.ExitGUI();
+            }
+        }
+    }
+
+    /// <summary>Link a selected end vertex to another pipe; unlink linked ends.</summary>
+    static void DrawPipeLinkFunctions(Greypipe pipe)
+    {
+        EditorGUILayout.LabelField("Link", EditorStyles.miniBoldLabel);
+        if (GPEdit.PipeLinkPickActive)
+        {
+            EditorGUILayout.LabelField("Click the pipe to link to", EditorStyles.wordWrappedMiniLabel);
+            if (GUILayout.Button(k_CancelPipeLink)) GPEdit.CancelPipeLink();
+            return;
+        }
+
+        bool atEnd = false;
+        bool linkable = GPEdit.Enabled && GPEdit.GetLinkablePipeEnd(pipe, out atEnd);
+        using (new EditorGUI.DisabledScope(!linkable))
+            if (GUILayout.Button(k_LinkPipeEnd)) GPEdit.BeginPipeLink(pipe, atEnd);
+
+        bool startLinked = pipe.IsAnchored(false), endLinked = pipe.IsAnchored(true);
+        if (!startLinked && !endLinked) return;
+        using (new EditorGUILayout.HorizontalScope())
+        {
+            if (startLinked && GUILayout.Button(k_UnlinkPipeStart))
+            {
+                GPEdit.UnlinkPipeEnd(pipe, false);
+                GUIUtility.ExitGUI();
+            }
+            if (endLinked && GUILayout.Button(k_UnlinkPipeEnd))
+            {
+                GPEdit.UnlinkPipeEnd(pipe, true);
                 GUIUtility.ExitGUI();
             }
         }

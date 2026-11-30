@@ -39,6 +39,7 @@ with screenshot capture, and a set of scene editing accelerators.
 - `Editor/GPEditMode/GPEditLedge.cs` — Greyroad ledges (create from an edge, end/face handles, split, unlink, folder)
 - `Editor/GPEditMode/GPEditSubSelection.cs` — sub-object selection (click-select, Ctrl add, press-to-drag threshold)
 - `Editor/GPEditMode/GPEditBranch.cs` — Greyroad branch roads (RMB drag out of a road's spline) and Link (anchor a road end onto another road)
+- `Editor/GPEditMode/GPEditPipeLink.cs` — Greypipe Link (anchor a pipe end onto another pipe's spline; slide it, Ctrl = move it across the cross-section)
 - `Editor/GPEditMode/GPEditGap.cs` — Greyroad gaps (MMB drag along a road's spline hides that stretch)
 - `Editor/GPEditMode/GPEditShared.cs` — shared hover math/colors (independent of QuickTransform)
 - `Editor/GPEditMode/GPEditTooltip.cs` — Scene View tooltip for the selected primitive type
@@ -769,9 +770,8 @@ highlighted in the action color of the drag.
 | Road banking | The mirrored vertex gets the same angle change |
 | Spline endpoint extend | The other end is extended by the reflected delta; the extra vertex is removed if Alt is released before mouse-up |
 
-Road **Spline Smoothing** (0-1, default 0.5) blends the authored Bezier path toward a
-smooth natural cubic through every vertex. It is available in the Inspector and as
-**Spline Smooth** in the Scene View panel. At 0 the authored curve is exact; at 1 the
+Road **Spline Smoothing** (0-1, default 0) blends the authored Bezier path toward a
+smooth natural cubic through every vertex. It is set in the Inspector. At 0 the authored curve is exact; at 1 the
 path has continuous first and second derivatives. Intermediate values retain a shared
 tangent direction at each join. Stored Bezier handles remain symmetric and unchanged;
 only the evaluated path changes. Preview, picking, insertion, banking axes and mesh
@@ -826,9 +826,9 @@ Corner offsets are a Greyroad value, so an unlinked ledge keeps its shape; Edit 
 them on ledges, and a road's own ledges follow its edges without them.
 
 - **Create:** both top edges of a selected normal road show a very faint green line in Edit Mode.
-  The new ledge is selected after creation (drag or panel button).
+  The new ledge is selected after creation (drag or Inspector button).
   RMB-drag along a top edge of a normal road in Edit Mode (green dot on hover); the
-  dragged stretch becomes the ledge. A press without a drag creates nothing. The panel's
+  dragged stretch becomes the ledge. A press without a drag creates nothing. The Inspector's
   **Add Ledge > Left / Right** makes one along the whole edge. A ledge cannot have ledges.
 - **Ledge controls (selected ledge):** two end handles slide along the source edge (LMB). A
   handle per face: LMB drag moves that face (top: Rise + height, bottom: height, inner side:
@@ -871,11 +871,11 @@ them on ledges, and a road's own ledges follow its edges without them.
   so they stay on the same stretch (ledges are part of that undo step). Deleting the source
   leaves each ledge as a normal road on its last path. A duplicated ledge follows the same
   source.
-- **Transform moves** (`Editor/Greyroad/GreyroadLinkWatcher.cs`, driven by the seam solver's
+- **Transform moves** (`Editor/Greybox/GreySplineLinkWatcher.cs`, driven by the seam solver's
   Scene View hook, any tool, live during the drag): when a selected object moves, the ledges and
   branch roads of every Greyroad in it are rebuilt from the new pose, and a moved ledge or branch
-  road is rebuilt back onto its source. An object moved while not selected (or by script)
-  follows on the next rebuild of its source.
+  road is rebuilt back onto its source. Linked pipes (below) follow the same way. An object moved
+  while not selected (or by script) follows on the next rebuild of its source.
 
 **Branch roads (Greyroad).** On a road (not a pipe), RMB on the spline still inserts a vertex
 when released without moving; dragging past 3 px instead pulls a new road out of that point and
@@ -921,6 +921,26 @@ Ledges, the road itself and roads already linked to it are not valid targets. Th
 **Unlink Start** / **Unlink End** for linked ends. Data: `_endBranchSource` / `_endBranchParam` /
 `_endBranchOffset` beside the start's branch fields; both ends share the source's `_branches`
 reverse index.
+
+**Link (Greypipe, `GPEditPipeLink.cs`).** Either end of a pipe can be anchored to another pipe, and
+both ends at once. In Edit Mode, select a pipe's first or last vertex alone (LMB click), press
+**Link** in the Grey Primitive panel, then LMB-click another pipe (or the Boolean Result that draws
+it): the vertex moves to the point of that pipe's spline nearest to it and stays there, at the
+same place along it (segment index + length fraction, shifted with source vertex inserts and
+deletes), whenever the source is rebuilt or either object's Transform moves. Picking is drawn and
+cancelled as for a road; the pipe itself and pipes already linked to it are not valid targets.
+The anchored vertex is drawn as a yellow sphere in a ring. LMB-drag slides it along the source
+spline only. Ctrl+LMB-drag (or Ctrl pressed mid-drag) moves it across the source's cross-section
+at that point instead, on two axes (the cross-section's right and up; Shift keeps the drag on the
+one it mostly follows; two blue arrows show the axes while Ctrl is held). That offset is stored in
+source local units and kept when sliding. The cross-section is the one the source's mesh rings
+use, carried along the path from its first vertex, so an offset turns with it when the source's
+path changes before the anchor. Only the vertex position is owned by the link: handle, girth and
+every other vertex stay free. The linked vertex is never mirrored, extended or deleted. The panel
+shows **Unlink Start** / **Unlink End**; the Inspector shows "Start on <source>" / "End on
+<source>" with **Unlink**. Deleting the source also frees the end. Data on `Greypipe`:
+`_branchSource` / `_branchParam` / `_branchOffset` (a `Vector2`), the `_endBranch*` twins, and the
+source's `_branches` reverse index.
 
 In Edit Mode, selecting a seam-linked greybox expands the selection to its entire connected
 group. Entering Edit Mode also expands the current selection. Outside Edit Mode, selection
@@ -1129,6 +1149,7 @@ Booleans while the Edit Mode hook is live.
 - `GPEditGreybox.cs` — Greybox sub-element editing: face toggle, edge deform, face normal/skew, extrude
 - `GPEditSpline.cs` — Greypipe/Greyroad spline editing via a shared `GPSpline` adapter: vertex move, bezier handles, banking, extend-from-end, insert/delete vertex
 - `GPEditLedge.cs` — Greyroad ledges: creation from a road edge, end and face handles, split, unlink, `Linked Greyroads` folder
+- `GPEditPipeLink.cs` — Greypipe Link: the link pick, the slide of a linked end along its source pipe and its Ctrl cross-section offset
 - `GPEditCoordinates.cs` - coordinate frames, common drag/axis-lock behavior and hover arrows
 - `GPEditShared.cs` — shared hover math, colors, and lookup tables; deliberately independent of QuickTransform
 - `GPEditTooltip.cs` — Scene View tooltip listing the actions for the selected primitive type

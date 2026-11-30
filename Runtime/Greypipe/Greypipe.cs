@@ -80,6 +80,50 @@ public class Greypipe : GreyPrimitive
              "width reaches the pipe's radius the inner wall keeps a small hole.")]
     float _shellWidth;
 
+    // ─── Branch anchor ──────────────────────────────────────────
+
+    [SerializeField]
+    [HideInInspector]
+    [Tooltip("Pipe the first vertex is linked to. While set, the first vertex is kept on that pipe's spline " +
+             "at the link position. Empty = a free end.")]
+    Greypipe _branchSource;
+
+    [SerializeField]
+    [HideInInspector]
+    [Tooltip("Where the first vertex sits along the link source's spline, as segment index + " +
+             "fraction of that segment's length.")]
+    float _branchParam;
+
+    [SerializeField]
+    [HideInInspector]
+    [Tooltip("Offset of the first vertex from the link source's spline, across the source's cross-section " +
+             "there, in source local units: x along the cross-section's right, y along its up.")]
+    Vector2 _branchOffset;
+
+    [SerializeField]
+    [HideInInspector]
+    [Tooltip("Pipe the last vertex is linked to. While set, the last vertex is kept on that pipe's spline " +
+             "at the link position. Empty = a free end.")]
+    Greypipe _endBranchSource;
+
+    [SerializeField]
+    [HideInInspector]
+    [Tooltip("Where the last vertex sits along the end link source's spline, as segment index + " +
+             "fraction of that segment's length.")]
+    float _endBranchParam;
+
+    [SerializeField]
+    [HideInInspector]
+    [Tooltip("Offset of the last vertex from the end link source's spline, across the source's cross-section " +
+             "there, in source local units: x along the cross-section's right, y along its up.")]
+    Vector2 _endBranchOffset;
+
+    [SerializeField]
+    [HideInInspector]
+    [Tooltip("Reverse index: pipes with a vertex linked to this pipe (first or last). Those vertices " +
+             "follow it whenever this pipe is rebuilt.")]
+    List<Greypipe> _branches = new List<Greypipe>();
+
     // ─── Public accessors ───────────────────────────────────────
 
     public List<SplineVertex> Vertices => _vertices;
@@ -377,6 +421,7 @@ public class Greypipe : GreyPrimitive
         GreySplineMath.FitInsertedHandle(p0, p1, p2, p3, t,
             out Vector3 position, out Vector3 direction, out float length);
         Vector3 localDirection = Quaternion.Inverse(MainAxisFrameLocal) * direction;
+        float lengthFraction = SegmentLengthFraction(segmentIndex, t);
 
         _vertices.Insert(segmentIndex + 1, new SplineVertex
         {
@@ -385,6 +430,7 @@ public class Greypipe : GreyPrimitive
             handleLength = length,
             girthMultiplier = Mathf.Lerp(a.girthMultiplier, b.girthMultiplier, t),
         });
+        ShiftDependentParams(p => ParamAfterInsert(p, segmentIndex, lengthFraction));
     }
 
     public void ExtendFromEdge(int edgeIndex, Vector3 localPosition)
@@ -416,6 +462,7 @@ public class Greypipe : GreyPrimitive
         {
             _vertices.Insert(0, newVert);
             insertedIdx = 0;
+            ShiftDependentParams(p => p + 1f);
         }
         else
         {
@@ -431,9 +478,269 @@ public class Greypipe : GreyPrimitive
     {
         if (_vertices.Count <= 2) return false;
         Quaternion previousFrame = MainAxisFrameLocal;
+        // Share of the two segments around the vertex that lies before it, by length. An end vertex has one segment only.
+        float lengthFractionBefore = 0.5f;
+        if (index > 0 && index < _vertices.Count - 1)
+        {
+            float before = SegmentLength(index - 1), after = SegmentLength(index);
+            if (before + after > 1e-6f) lengthFractionBefore = before / (before + after);
+        }
         _vertices.RemoveAt(index);
         PreserveHandleDirections(previousFrame);
+        ShiftDependentParams(p => ParamAfterRemove(p, index, lengthFractionBefore));
         return true;
+    }
+
+    /// <summary>Keeps every linked pipe on the same stretch of this pipe after a vertex was added or removed.</summary>
+    void ShiftDependentParams(Func<float, float> shift)
+    {
+        foreach (var branch in _branches)
+        {
+            // Legitimate filter: a deleted pipe stays in the list until the next rebuild drops it.
+            if (branch == null) continue;
+            if (branch._branchSource == this) branch._branchParam = Mathf.Clamp(shift(branch._branchParam), 0f, SegmentCount);
+            if (branch._endBranchSource == this) branch._endBranchParam = Mathf.Clamp(shift(branch._endBranchParam), 0f, SegmentCount);
+        }
+    }
+
+    // The inserted vertex sits at a fraction of the segment's length.
+    static float ParamAfterInsert(float param, int segment, float fraction)
+    {
+        if (param >= segment + 1) return param + 1f;
+        if (param <= segment) return param;
+        float local = param - segment;
+        return local <= fraction ? segment + local / fraction : segment + 1f + (local - fraction) / (1f - fraction);
+    }
+
+    // The two segments around the removed vertex merge into one; the first of them had this fraction of their length.
+    static float ParamAfterRemove(float param, int index, float fractionBefore)
+    {
+        if (param >= index + 1) return param - 1f;
+        if (param <= index - 1) return param;
+        return param <= index
+            ? index - 1 + (param - (index - 1)) * fractionBefore
+            : index - 1 + fractionBefore + (param - index) * (1f - fractionBefore);
+    }
+
+    // ─── Branch anchor API ──────────────────────────────────────
+    // atEnd: false = the first vertex, true = the last vertex.
+
+    /// <summary>True while the first (<paramref name="atEnd"/> false) or last vertex is kept on another pipe's spline.</summary>
+    public bool IsAnchored(bool atEnd)
+    {
+        var source = AnchorSource(atEnd);
+        return source != null && source != this;
+    }
+
+    public Greypipe AnchorSource(bool atEnd) => atEnd ? _endBranchSource : _branchSource;
+
+    /// <summary>Moves an anchored vertex along its source pipe. Rebuild afterwards.</summary>
+    public void SetAnchorParam(bool atEnd, float param)
+    {
+        if (atEnd) _endBranchParam = Mathf.Clamp(param, 0f, _endBranchSource.SegmentCount);
+        else _branchParam = Mathf.Clamp(param, 0f, _branchSource.SegmentCount);
+    }
+
+    /// <summary>
+    /// Offset of an anchored vertex from its source spline, across the source's cross-section there,
+    /// in source local units: x along the cross-section's right, y along its up.
+    /// </summary>
+    public Vector2 GetAnchorOffset(bool atEnd) => atEnd ? _endBranchOffset : _branchOffset;
+
+    /// <summary>Sets an anchored vertex's offset (see <see cref="GetAnchorOffset"/>). Rebuild afterwards.</summary>
+    public void SetAnchorOffset(bool atEnd, Vector2 offset)
+    {
+        if (atEnd) _endBranchOffset = offset;
+        else _branchOffset = offset;
+    }
+
+    /// <summary>
+    /// World position of an anchored vertex and the right and up of its source's cross-section there,
+    /// each as the world vector of one source local unit. False when that vertex is not anchored or
+    /// the source has no path.
+    /// </summary>
+    public bool GetAnchorWorld(bool atEnd, out Vector3 point, out Vector3 right, out Vector3 up)
+    {
+        point = right = up = default;
+        if (!IsAnchored(atEnd)) return false;
+        var source = AnchorSource(atEnd);
+        float param = atEnd ? _endBranchParam : _branchParam;
+        if (!source.GetPathFrameLocal(param, out Vector3 position, out _, out Vector3 localRight, out Vector3 localUp))
+            return false;
+        Vector2 offset = GetAnchorOffset(atEnd);
+        Transform from = source.transform;
+        point = from.TransformPoint(position + localRight * offset.x + localUp * offset.y);
+        right = from.TransformVector(localRight);
+        up = from.TransformVector(localUp);
+        return true;
+    }
+
+    /// <summary>Keeps the first or last vertex on <paramref name="source"/>'s spline at a path parameter and cross-section offset. Rebuild afterwards.</summary>
+    public void LinkAnchor(bool atEnd, Greypipe source, float param, Vector2 offset)
+    {
+        UnlinkAnchor(atEnd);
+        if (atEnd)
+        {
+            _endBranchSource = source;
+            _endBranchParam = Mathf.Clamp(param, 0f, source.SegmentCount);
+            _endBranchOffset = offset;
+        }
+        else
+        {
+            _branchSource = source;
+            _branchParam = Mathf.Clamp(param, 0f, source.SegmentCount);
+            _branchOffset = offset;
+        }
+        source.AddBranch(this);
+    }
+
+    /// <summary>Frees the first or last vertex. The pipe keeps its current shape.</summary>
+    public void UnlinkAnchor(bool atEnd)
+    {
+        var source = AnchorSource(atEnd);
+        if (atEnd) _endBranchSource = null;
+        else _branchSource = null;
+        // Legitimate filter: the source may have been deleted already, or still holds the other end.
+        if (source != null && source != AnchorSource(!atEnd)) source._branches.Remove(this);
+    }
+
+    /// <summary>The live pipes with a vertex linked to this pipe (first or last).</summary>
+    public void GetBranches(List<Greypipe> branches)
+    {
+        branches.Clear();
+        foreach (var branch in _branches)
+            if (branch != null && (branch._branchSource == this || branch._endBranchSource == this)) branches.Add(branch);
+    }
+
+    void AddBranch(Greypipe branch)
+    {
+        if (!_branches.Contains(branch)) _branches.Add(branch);
+    }
+
+    /// <summary>Puts the first or last vertex at its link position on the source pipe. Every handle keeps its direction.</summary>
+    void AnchorVertex(bool atEnd)
+    {
+        // Legitimate filter: a source without a path gives no position to follow; the vertex stays where it is.
+        if (!GetAnchorWorld(atEnd, out Vector3 point, out _, out _)) return;
+        int index = atEnd ? _vertices.Count - 1 : 0;
+        Vector3 local = transform.InverseTransformPoint(point);
+        // A vertex already in place leaves the stored handle rotations untouched.
+        if (_vertices[index].position != local) SetVertexPosition(index, local);
+    }
+
+    // ─── Path parameter queries ─────────────────────────────────
+    // A path parameter is a segment index plus a fraction of that segment's length.
+
+    const int k_PathLutSteps = 32;
+
+    /// <summary>One point of the spline in world space, with its path parameter.</summary>
+    public struct PathPoint
+    {
+        public Vector3 position;
+        public float param;
+    }
+
+    /// <summary>World-space points along the spline in path order, close enough together to stand in for the curve.</summary>
+    public void GetPathPointsWorld(List<PathPoint> result)
+    {
+        result.Clear();
+        Span<float> lengths = stackalloc float[k_PathLutSteps + 1];
+        for (int segment = 0; segment < SegmentCount; segment++)
+        {
+            float total = SegmentLengthTable(segment, lengths);
+            GetSegmentControlPoints(segment, out Vector3 p0, out Vector3 p1, out Vector3 p2, out Vector3 p3);
+            // A segment's first point is the last point of the segment before it.
+            for (int i = segment == 0 ? 0 : 1; i <= k_PathLutSteps; i++)
+            {
+                float t = i / (float)k_PathLutSteps;
+                result.Add(new PathPoint
+                {
+                    position = transform.TransformPoint(EvaluateBezier(p0, p1, p2, p3, t)),
+                    param = segment + (total > 1e-6f ? lengths[i] / total : t),
+                });
+            }
+        }
+    }
+
+    /// <summary>
+    /// Local position, unit tangent and cross-section right and up of the path at a path parameter.
+    /// The cross-section is carried along the path from the first vertex without twisting, as the
+    /// mesh rings are. False when the pipe has no path.
+    /// </summary>
+    public bool GetPathFrameLocal(float param, out Vector3 position, out Vector3 tangent, out Vector3 right, out Vector3 up)
+    {
+        position = tangent = right = up = default;
+        if (SegmentCount == 0) return false;
+        BezierFromPathParam(param, out int targetSegment, out float targetT);
+        Vector3 mainAxis = MainAxisLocal;
+        Vector3 forward = default;
+        for (int segment = 0; segment <= targetSegment; segment++)
+        {
+            GetSegmentControlPoints(segment, out Vector3 p0, out Vector3 p1, out Vector3 p2, out Vector3 p3);
+            float endT = segment == targetSegment ? targetT : 1f;
+            int steps = Mathf.Max(1, Mathf.CeilToInt(endT * k_PathLutSteps));
+            for (int i = segment == 0 ? 0 : 1; i <= steps; i++)
+            {
+                float t = endT * i / steps;
+                Vector3 next = PathForward(EvaluateBezierTangent(p0, p1, p2, p3, t), mainAxis);
+                right = segment == 0 && i == 0 ? SeedRight(DeriveUp(mainAxis), next) : TransportRight(forward, next, right);
+                forward = next;
+            }
+            if (segment == targetSegment) position = EvaluateBezier(p0, p1, p2, p3, endT);
+        }
+        tangent = forward;
+        up = Vector3.Cross(forward, right).normalized;
+        return true;
+    }
+
+    /// <summary>Segment and Bezier parameter of a path parameter.</summary>
+    void BezierFromPathParam(float param, out int segment, out float t)
+    {
+        segment = Mathf.Clamp(Mathf.FloorToInt(param), 0, SegmentCount - 1);
+        Span<float> lengths = stackalloc float[k_PathLutSteps + 1];
+        float target = Mathf.Clamp01(param - segment) * SegmentLengthTable(segment, lengths);
+        t = 1f;
+        for (int i = 1; i <= k_PathLutSteps; i++)
+        {
+            if (lengths[i] < target) continue;
+            float span = lengths[i] - lengths[i - 1];
+            t = (i - 1 + (span > 1e-6f ? (target - lengths[i - 1]) / span : 0f)) / k_PathLutSteps;
+            break;
+        }
+    }
+
+    /// <summary>Fraction of a segment's length at a Bezier parameter on it.</summary>
+    float SegmentLengthFraction(int segment, float t)
+    {
+        Span<float> lengths = stackalloc float[k_PathLutSteps + 1];
+        float total = SegmentLengthTable(segment, lengths);
+        if (total < 1e-6f) return t;
+        float k = Mathf.Clamp01(t) * k_PathLutSteps;
+        int i = Mathf.Min(Mathf.FloorToInt(k), k_PathLutSteps - 1);
+        return Mathf.Lerp(lengths[i], lengths[i + 1], k - i) / total;
+    }
+
+    /// <summary>Local length of a segment.</summary>
+    float SegmentLength(int segment)
+    {
+        Span<float> lengths = stackalloc float[k_PathLutSteps + 1];
+        return SegmentLengthTable(segment, lengths);
+    }
+
+    /// <summary>Cumulative local length at evenly spaced Bezier parameters of a segment; returns the segment length.</summary>
+    float SegmentLengthTable(int segment, Span<float> lengths)
+    {
+        GetSegmentControlPoints(segment, out Vector3 p0, out Vector3 p1, out Vector3 p2, out Vector3 p3);
+        int last = lengths.Length - 1;
+        Vector3 previous = p0;
+        lengths[0] = 0f;
+        for (int i = 1; i <= last; i++)
+        {
+            Vector3 point = EvaluateBezier(p0, p1, p2, p3, i / (float)last);
+            lengths[i] = lengths[i - 1] + Vector3.Distance(previous, point);
+            previous = point;
+        }
+        return lengths[last];
     }
 
     // ─── GreyPrimitive overrides ─────────────────────────────────
@@ -442,6 +749,41 @@ public class Greypipe : GreyPrimitive
     {
         if (_vertices == null || _vertices.Count < 2)
             _vertices = DefaultVertices();
+        // A duplicated linked pipe is not in its source's reverse index yet.
+        if (IsAnchored(false))
+        {
+            _branchSource.AddBranch(this);
+            AnchorVertex(false);
+        }
+        if (IsAnchored(true))
+        {
+            _endBranchSource.AddBranch(this);
+            AnchorVertex(true);
+        }
+    }
+
+    // Set while this pipe rebuilds the pipes linked to it; ends reference cycles.
+    [NonSerialized] bool _rebuildingDependents;
+
+    protected override void OnAfterRebuild()
+    {
+        if (_rebuildingDependents) return;
+        _rebuildingDependents = true;
+        try
+        {
+            for (int i = _branches.Count - 1; i >= 0; i--)
+            {
+                var pipe = _branches[i];
+                // Deleted pipes, pipes linked elsewhere and the entries a duplicated source copied are dropped.
+                if (pipe == null || pipe == this || (pipe._branchSource != this && pipe._endBranchSource != this))
+                    _branches.RemoveAt(i);
+                else pipe.RebuildMesh();
+            }
+        }
+        finally
+        {
+            _rebuildingDependents = false;
+        }
     }
 
     protected override void ResetToDefaults()
@@ -546,25 +888,8 @@ public class Greypipe : GreyPrimitive
         for (int i = 0; i < samples.Count; i++)
         {
             var s = samples[i];
-            Vector3 forward = s.tangent.normalized;
-            if (forward.sqrMagnitude < 0.0001f) forward = mainAxis;
-
-            Vector3 right;
-            if (i == 0)
-            {
-                // Seed the frame. If forward is parallel to refUp, fall back to an orthogonal axis.
-                Vector3 seedUp = refUp;
-                if (Mathf.Abs(Vector3.Dot(seedUp, forward)) > 0.999f)
-                    seedUp = Mathf.Abs(forward.y) > 0.9f ? Vector3.right : Vector3.up;
-                right = Vector3.Cross(seedUp, forward).normalized;
-            }
-            else
-            {
-                // Rotate the previous right by the minimal rotation that maps prevForward -> forward.
-                right = Quaternion.FromToRotation(prevForward, forward) * prevRight;
-                // Re-orthonormalize to prevent numerical drift.
-                right = (right - Vector3.Dot(right, forward) * forward).normalized;
-            }
+            Vector3 forward = PathForward(s.tangent, mainAxis);
+            Vector3 right = i == 0 ? SeedRight(refUp, forward) : TransportRight(prevForward, forward, prevRight);
 
             prevForward = forward;
             prevRight = right;
@@ -581,6 +906,33 @@ public class Greypipe : GreyPrimitive
             };
         }
         return shape;
+    }
+
+    /// <summary>Unit path direction for a spline tangent; the main axis where the tangent has no length.</summary>
+    static Vector3 PathForward(Vector3 tangent, Vector3 mainAxis)
+    {
+        Vector3 forward = tangent.normalized;
+        return forward.sqrMagnitude < 0.0001f ? mainAxis : forward;
+    }
+
+    /// <summary>Cross-section right at the start of the path, from a reference up.</summary>
+    static Vector3 SeedRight(Vector3 refUp, Vector3 forward)
+    {
+        // A forward parallel to the reference up leaves no right; use an orthogonal axis instead.
+        if (Mathf.Abs(Vector3.Dot(refUp, forward)) > 0.999f)
+            refUp = Mathf.Abs(forward.y) > 0.9f ? Vector3.right : Vector3.up;
+        return Vector3.Cross(refUp, forward).normalized;
+    }
+
+    /// <summary>
+    /// Cross-section right at the next path direction: the previous right turned by the smallest
+    /// rotation between the two directions, so the cross-section does not twist along the path.
+    /// </summary>
+    static Vector3 TransportRight(Vector3 previousForward, Vector3 forward, Vector3 previousRight)
+    {
+        Vector3 right = Quaternion.FromToRotation(previousForward, forward) * previousRight;
+        // Re-orthonormalize against numerical drift.
+        return (right - Vector3.Dot(right, forward) * forward).normalized;
     }
 
     // A cavity shorter than this fraction of the path is left out: the caps fill the pipe.

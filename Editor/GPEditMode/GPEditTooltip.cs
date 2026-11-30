@@ -32,6 +32,7 @@ static partial class GPEdit
         ("LMB + Alt", "reshape spline from endpoint"),
         ("MMB", "click to delete vertex / reset handle"),
         ("RMB", "drag endpoint to extend / drag inner vertex to chamfer / click spline to insert"),
+        ("LMB on linked end", "slide it along the source pipe / Ctrl = across its cross-section"),
         ("Alt while dragging", "symmetrical: mirrored vertex follows"),
     };
 

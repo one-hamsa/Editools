@@ -210,9 +210,10 @@ static partial class GPEdit
 
         if (vertex >= 0 && sp.IsAnchoredVertex(vertex))
         {
-            // A linked first or last vertex only slides along its source road.
+            // A linked first or last vertex only slides along its source road or pipe.
             if (e.button != 0) return;
-            StartBranchAnchorSlide(sp, vertex, e.mousePosition);
+            if (sp.Obj is Greypipe) StartPipeAnchorSlide(sp, vertex, e.mousePosition);
+            else StartBranchAnchorSlide(sp, vertex, e.mousePosition);
         }
         else if (vertex >= 0)
         {
@@ -645,7 +646,10 @@ static partial class GPEdit
             case SpDrag.Banking:    ApplySplineBanking(mousePos);    break;
             case SpDrag.Extend:     ApplySplineExtend(mousePos);     break;
             case SpDrag.Branch:     ApplySplineBranch(mousePos);     break;
-            case SpDrag.AnchorSlide: ApplyBranchAnchorSlide(mousePos); break;
+            case SpDrag.AnchorSlide:
+                if (s_sp.Obj is Greypipe) ApplyPipeAnchorSlide(mousePos);
+                else ApplyBranchAnchorSlide(mousePos);
+                break;
             case SpDrag.Chamfer:    ApplySplineChamfer(mousePos);    break;
         }
     }
@@ -1065,9 +1069,12 @@ static partial class GPEdit
             }
         }
         int hovered = hoverVertex >= 0 ? hoverVertex : hoverBezier >= 0 ? hoverBezier : hoverBank;
-        // A branch start slides along its source road; it shows only the Ctrl sideways arrow.
+        // A linked vertex slides along its source; it shows only the Ctrl offset arrows.
         if (hoverVertex >= 0 && sp.IsAnchoredVertex(hoverVertex) && Event.current.control)
-            DrawBranchOffsetArrow((Greyroad)sp.Obj, hoverVertex != 0);
+        {
+            if (sp.Obj is Greypipe pipe) DrawPipeOffsetArrows(pipe, hoverVertex != 0);
+            else DrawBranchOffsetArrow((Greyroad)sp.Obj, hoverVertex != 0);
+        }
         if (hovered >= 0 && !(hoverVertex >= 0 && sp.IsAnchoredVertex(hoverVertex)))
         {
             Vector3 point = hoverVertex >= 0 ? sp.GetWorldVertexPos(hovered)
@@ -1155,7 +1162,7 @@ abstract class GPSpline
     /// <summary>Registers undo for other objects a vertex insert, delete or extend also changes.</summary>
     public virtual void RegisterDependentsUndo(string name) { }
 
-    /// <summary>True for a vertex whose position is owned by another object (a branch road's first vertex).</summary>
+    /// <summary>True for a vertex whose position is owned by another object (a linked first or last vertex of a road or a pipe).</summary>
     public virtual bool IsAnchoredVertex(int i) => false;
 
     public abstract void InsertVertex(int seg, float t);
@@ -1206,6 +1213,16 @@ sealed class GPSplinePipe : GPSpline
     public override float GetHandleLength(int i) => _p.Vertices[i].handleLength;
     public override void SetHandleLength(int i, float len) => _p.SetVertexHandleLength(i, len);
     public override void ResetHandle(int i) => _p.ResetVertexHandle(i);
+
+    // Vertex count changes shift the anchors of the pipes linked to this one.
+    public override void RegisterDependentsUndo(string name)
+    {
+        using var pipesScope = ListPool<Greypipe>.Get(out var pipes);
+        _p.GetBranches(pipes);
+        foreach (var branch in pipes) Undo.RegisterCompleteObjectUndo(branch, name);
+    }
+
+    public override bool IsAnchoredVertex(int i) => (i == 0 && _p.IsAnchored(false)) || (i == _p.Vertices.Count - 1 && _p.IsAnchored(true));
 
     public override void InsertVertex(int seg, float t) => _p.InsertVertex(seg, t);
     public override void ExtendFromEdge(int i, Vector3 localPos) => _p.ExtendFromEdge(i, localPos);

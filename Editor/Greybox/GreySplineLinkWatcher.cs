@@ -5,12 +5,13 @@ using UnityEngine;
 using UnityEngine.Pool;
 
 /// <summary>
-/// Keeps linked roads attached while Transforms move, with any tool: when a selected object
-/// moves, the ledges and branch roads of every Greyroad in it are rebuilt from the new pose, and a
-/// moved ledge or branch road is rebuilt back onto its source. Driven from the Scene View by
-/// <see cref="GreyboxSeamSolver"/>; it does work only on a frame where a selected Transform moved.
+/// Keeps linked roads and pipes attached while Transforms move, with any tool: when a selected
+/// object moves, the ledges and branch roads of every Greyroad in it and the linked pipes of every
+/// Greypipe in it are rebuilt from the new pose, and a moved ledge, branch road or linked pipe is
+/// rebuilt back onto its source. Driven from the Scene View by <see cref="GreyboxSeamSolver"/>; it
+/// does work only on a frame where a selected Transform moved.
 /// </summary>
-static class GreyroadLinkWatcher
+static class GreySplineLinkWatcher
 {
     static readonly Dictionary<int, Matrix4x4> s_lastMatrix = new Dictionary<int, Matrix4x4>();
     static bool s_ownsDeferredPersist;
@@ -31,7 +32,7 @@ static class GreyroadLinkWatcher
             return;
         }
 
-        using var dependentsScope = ListPool<Greyroad>.Get(out var dependents);
+        using var dependentsScope = ListPool<GreyPrimitive>.Get(out var dependents);
         CollectMovedDependents(dependents);
         try
         {
@@ -42,10 +43,10 @@ static class GreyroadLinkWatcher
                 GreyPrimitive.BeginDeferredPersist();
                 s_ownsDeferredPersist = true;
             }
-            foreach (var road in dependents)
+            foreach (var primitive in dependents)
             {
-                road.RebuildMesh();
-                EditorUtility.SetDirty(road);
+                primitive.RebuildMesh();
+                EditorUtility.SetDirty(primitive);
             }
             sv.Repaint();
         }
@@ -55,14 +56,16 @@ static class GreyroadLinkWatcher
         }
     }
 
-    /// <summary>Roads to rebuild because a selected Transform moved since the last check.</summary>
-    static void CollectMovedDependents(List<Greyroad> dependents)
+    /// <summary>Roads and pipes to rebuild because a selected Transform moved since the last check.</summary>
+    static void CollectMovedDependents(List<GreyPrimitive> dependents)
     {
         Transform[] selection = Selection.transforms;
         if (selection == null || selection.Length == 0) return;
 
         using var roadsScope = ListPool<Greyroad>.Get(out var roads);
         using var linkedScope = ListPool<Greyroad>.Get(out var linked);
+        using var pipesScope = ListPool<Greypipe>.Get(out var pipes);
+        using var linkedPipesScope = ListPool<Greypipe>.Get(out var linkedPipes);
         using var addedScope = HashSetPool<int>.Get(out var added);
         foreach (Transform t in selection)
         {
@@ -83,12 +86,20 @@ static class GreyroadLinkWatcher
                 road.GetBranches(linked);
                 foreach (var branch in linked) Add(branch, dependents, added);
             }
+
+            t.GetComponentsInChildren(true, pipes);
+            foreach (var pipe in pipes)
+            {
+                if (pipe.IsAnchored(false) || pipe.IsAnchored(true)) Add(pipe, dependents, added);
+                pipe.GetBranches(linkedPipes);
+                foreach (var branch in linkedPipes) Add(branch, dependents, added);
+            }
         }
     }
 
-    static void Add(Greyroad road, List<Greyroad> dependents, HashSet<int> added)
+    static void Add(GreyPrimitive primitive, List<GreyPrimitive> dependents, HashSet<int> added)
     {
-        if (added.Add(road.GetInstanceID())) dependents.Add(road);
+        if (added.Add(primitive.GetInstanceID())) dependents.Add(primitive);
     }
 
     static void FinishDeferredPersist()

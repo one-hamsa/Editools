@@ -63,8 +63,9 @@ static partial class GPEdit
         // Quick Transform's controls come first: while it takes the cursor, nothing here hovers or starts.
         // An Edit Mode drag already under way (above) runs on. Every target is drawn below, without hover.
         else if (QuickTransform.OwnsInput) CancelPrimitiveClick();
-        // While Link waits for a road click, no control takes the cursor; every target is drawn below.
+        // While Link waits for a road or pipe click, no control takes the cursor; every target is drawn below.
         else if (LinkPickActive) HandleRoadLinkPick(e, sv);
+        else if (PipeLinkPickActive) HandlePipeLinkPick(e, sv);
         else
         {
             float best = float.MaxValue;

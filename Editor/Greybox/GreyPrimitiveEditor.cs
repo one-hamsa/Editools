@@ -41,6 +41,22 @@ public class GreyPrimitiveEditor : Editor
         "Unlink",
         "Stop following the source road. The road keeps its current shape and becomes a normal road.");
 
+    static readonly GUIContent s_unlinkPipeLabel = new GUIContent(
+        "Unlink",
+        "Free this end from the pipe it is linked to. The pipe keeps its current shape.");
+
+    static readonly GUIContent s_addLedgeLabel = new GUIContent(
+        "Add Ledge",
+        "Create a ledge along one whole edge of this road. RMB-drag along an edge in Edit Mode for a partial one.");
+
+    static readonly GUIContent s_ledgeLeftLabel = new GUIContent(
+        "Left",
+        "Create a ledge along the whole left edge of this road.");
+
+    static readonly GUIContent s_ledgeRightLabel = new GUIContent(
+        "Right",
+        "Create a ledge along the whole right edge of this road.");
+
     internal static readonly GUIContent ExplodeLabel = new GUIContent(
         "Explode Boolean",
         "Undo the whole Boolean this object belongs to, including nested Booleans and groups. Every input returns " +
@@ -109,19 +125,47 @@ public class GreyPrimitiveEditor : Editor
 
         if (targets.Length == 1 && prim is Greyroad road)
         {
-            if (road.IsLedge) DrawRoadLinkRow("Ledge of " + road.LedgeSource.name, () => GPEdit.UnlinkLedge(road));
-            if (road.IsBranch) DrawRoadLinkRow("Start on " + road.BranchSource.name, () => GPEdit.UnlinkBranch(road, false));
-            if (road.IsEndBranch) DrawRoadLinkRow("End on " + road.AnchorSource(true).name, () => GPEdit.UnlinkBranch(road, true));
+            // A ledge cannot have ledges.
+            if (!road.IsLedge) DrawAddLedgeRow(road);
+            if (road.IsLedge) DrawLinkRow("Ledge of " + road.LedgeSource.name, s_unlinkRoadLabel, () => GPEdit.UnlinkLedge(road));
+            if (road.IsBranch) DrawLinkRow("Start on " + road.BranchSource.name, s_unlinkRoadLabel, () => GPEdit.UnlinkBranch(road, false));
+            if (road.IsEndBranch) DrawLinkRow("End on " + road.AnchorSource(true).name, s_unlinkRoadLabel, () => GPEdit.UnlinkBranch(road, true));
+        }
+
+        if (targets.Length == 1 && prim is Greypipe pipe)
+        {
+            if (pipe.IsAnchored(false)) DrawLinkRow("Start on " + pipe.AnchorSource(false).name, s_unlinkPipeLabel, () => GPEdit.UnlinkPipeEnd(pipe, false));
+            if (pipe.IsAnchored(true)) DrawLinkRow("End on " + pipe.AnchorSource(true).name, s_unlinkPipeLabel, () => GPEdit.UnlinkPipeEnd(pipe, true));
         }
     }
 
-    static void DrawRoadLinkRow(string text, System.Action unlink)
+    static void DrawAddLedgeRow(Greyroad road)
+    {
+        EditorGUILayout.Space();
+        using (new EditorGUILayout.HorizontalScope())
+        {
+            EditorGUILayout.PrefixLabel(s_addLedgeLabel);
+            // The new ledge becomes the selection, so this Inspector's layout ends here.
+            if (GUILayout.Button(s_ledgeLeftLabel))
+            {
+                GPEdit.CreateFullLedge(road, -1);
+                GUIUtility.ExitGUI();
+            }
+            if (GUILayout.Button(s_ledgeRightLabel))
+            {
+                GPEdit.CreateFullLedge(road, 1);
+                GUIUtility.ExitGUI();
+            }
+        }
+    }
+
+    static void DrawLinkRow(string text, GUIContent unlinkLabel, System.Action unlink)
     {
         EditorGUILayout.Space();
         using (new EditorGUILayout.HorizontalScope(EditorStyles.helpBox))
         {
             EditorGUILayout.LabelField(text, EditorStyles.miniLabel);
-            if (GUILayout.Button(s_unlinkRoadLabel, GUILayout.Width(70f)))
+            if (GUILayout.Button(unlinkLabel, GUILayout.Width(70f)))
             {
                 unlink();
                 GUIUtility.ExitGUI();

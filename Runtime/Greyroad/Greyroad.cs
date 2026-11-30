@@ -91,7 +91,7 @@ public class Greyroad : GreyPrimitive
              "0 follows the authored Beziers; 1 uses a natural cubic through the vertices. " +
              "Intermediate values blend their tangents. Stored symmetric handles are unchanged. " +
              "Very tight vertex layouts can still make the inside edge overlap.")]
-    float _splineSmoothing = 0.5f;
+    float _splineSmoothing = 0f;
 
     [SerializeField]
     [Range(0f, 1f)]
@@ -1093,7 +1093,7 @@ public class Greyroad : GreyPrimitive
         _vertices    = DefaultVertices();
         _baseWidth   = 10f;
         _baseHeight  = 2f;
-        _splineSmoothing = 0.5f;
+        _splineSmoothing = 0f;
         _activeFaces = DefaultActiveFaces();
         _cornerOffsets = Array.Empty<Vector3>();
         ResetUnlinkedLedgeUv();
