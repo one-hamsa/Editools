@@ -1,14 +1,17 @@
 #if UNITY_EDITOR
+using System.Collections.Generic;
 using UnityEditor;
 using UnityEditor.Overlays;
 using UnityEngine;
+using UnityEngine.Pool;
 using UnityEngine.UIElements;
 
 /// <summary>
 /// Floating, minimizable Scene View panel that appears only while every selected object is a Grey
 /// Primitive of the same type (e.g. only Greyboxes). Hosts the Edit Mode toggle, the primitive's key properties, its functions, and the
 /// Edit Mode settings — so the common edits don't need the Inspector. Content is drawn with IMGUI
-/// (matching the rest of Editools) and adapts to the selected GP type.
+/// (matching the rest of Editools) and adapts to the selected GP type. Property edits and Unlink buttons
+/// apply to every selected primitive they fit; Link and the Operator pick act on the active one.
 ///
 /// Each SceneView gets its own instance. The instances collectively own the Edit Mode scene hook
 /// via <see cref="GPEdit.Subscribe"/> / <see cref="GPEdit.Unsubscribe"/> (ref-counted), held only while
@@ -32,7 +35,7 @@ class GPWindowOverlay : Overlay
     static readonly GUIContent k_Height = new GUIContent("Base Height",
         "Base height (thickness) of the road's box cross-section, in local units.");
     static readonly GUIContent k_UnlinkLedge = new GUIContent("Unlink",
-        "Turn this ledge into a normal road on its current path. It stops following the source road.");
+        "Turn the selected ledges into normal roads on their current paths. They stop following the source road.");
     static readonly GUIContent k_LinkEnd = new GUIContent("Link",
         "Link the selected first or last vertex (Edit Mode) to another road: click Link, then click that road. " +
         "The vertex moves to the nearest point on the road's top and follows it.");
@@ -179,6 +182,10 @@ class GPWindowOverlay : Overlay
         if (s_header == null)
             s_header = new GUIStyle(EditorStyles.boldLabel) { margin = new RectOffset(0, 0, 6, 2) };
 
+        using var selectedScope = ListPool<GreyPrimitive>.Get(out var selected);
+        foreach (var go in Selection.gameObjects)
+            if (go.TryGetComponent<GreyPrimitive>(out var p)) selected.Add(p);
+
         float previousLabelWidth = EditorGUIUtility.labelWidth;
         try
         {
@@ -186,8 +193,8 @@ class GPWindowOverlay : Overlay
 
             DrawEditToggle();
 
-            EditorGUILayout.LabelField(Selection.count > 1 ? "Active Object Properties" : "Object Properties", s_header);
-            DrawProperties(gp);
+            EditorGUILayout.LabelField(selected.Count > 1 ? "Selection Properties" : "Object Properties", s_header);
+            DrawProperties(gp, selected);
 
             if (gp is Greybox || gp is Greyroad || gp is Greypipe || gp is GreyBooleanResult || gp is GreyboxCompound)
             {
@@ -212,48 +219,57 @@ class GPWindowOverlay : Overlay
         EditorGUILayout.Space(2);
     }
 
-    static void DrawProperties(GreyPrimitive gp)
+    static void DrawProperties(GreyPrimitive gp, List<GreyPrimitive> selected)
     {
-        EditorGUI.BeginChangeCheck();
-        float subdiv = EditorGUILayout.FloatField(k_Subdiv, gp.SubdivisionMultiplier);
-        if (EditorGUI.EndChangeCheck())
-            Apply(gp, "Greybox Subdiv", () => gp.SubdivisionMultiplier = Mathf.Max(0f, subdiv));
+        DrawFloatField(k_Subdiv, gp, selected, "Greybox Subdiv",
+            p => p.SubdivisionMultiplier, (p, v) => p.SubdivisionMultiplier = Mathf.Max(0f, v));
 
         switch (gp)
         {
             case Greypipe pipe:
-                EditorGUI.BeginChangeCheck();
-                float girth = EditorGUILayout.FloatField(k_Girth, pipe.BaseGirth);
-                if (EditorGUI.EndChangeCheck())
-                    Apply(pipe, "Greypipe Girth", () => pipe.BaseGirth = girth);
-
-                EditorGUI.BeginChangeCheck();
-                float shellWidth = EditorGUILayout.FloatField(k_ShellWidth, pipe.ShellWidth);
-                if (EditorGUI.EndChangeCheck())
-                    Apply(pipe, "Greypipe Shell Width", () => pipe.ShellWidth = shellWidth);
-
-                DrawPipeLinkFunctions(pipe);
+                DrawFloatField(k_Girth, pipe, selected, "Greypipe Girth", p => p.BaseGirth, (p, v) => p.BaseGirth = v);
+                DrawFloatField(k_ShellWidth, pipe, selected, "Greypipe Shell Width", p => p.ShellWidth, (p, v) => p.ShellWidth = v);
+                DrawPipeLinkFunctions(pipe, selected);
                 break;
 
             case Greyroad road:
-                EditorGUI.BeginChangeCheck();
-                float width = EditorGUILayout.FloatField(k_Width, road.BaseWidth);
-                float height = EditorGUILayout.FloatField(k_Height, road.BaseHeight);
-                if (EditorGUI.EndChangeCheck())
-                    Apply(road, "Greyroad Size", () => { road.BaseWidth = width; road.BaseHeight = height; });
+                DrawFloatField(k_Width, road, selected, "Greyroad Width", p => p.BaseWidth, (p, v) => p.BaseWidth = v);
+                DrawFloatField(k_Height, road, selected, "Greyroad Height", p => p.BaseHeight, (p, v) => p.BaseHeight = v);
 
                 // A ledge hides and shows faces with MMB on its face handles, and follows its source instead of linking.
-                if (road.IsLedge) DrawLedgeFunctions(road);
+                if (road.IsLedge) DrawLedgeFunctions(selected);
                 else
                 {
-                    DrawRoadFaces(road);
-                    DrawRoadLinkFunctions(road);
+                    DrawRoadFaces(road, selected);
+                    DrawRoadLinkFunctions(road, selected);
                 }
                 break;
         }
     }
 
-    static void DrawRoadFaces(Greyroad road)
+    /// <summary>
+    /// Float field showing the active primitive's value, or a dash when the selected <typeparamref name="T"/>s
+    /// differ. An edit is set on every selected <typeparamref name="T"/>.
+    /// </summary>
+    static void DrawFloatField<T>(GUIContent label, T active, List<GreyPrimitive> selected, string undoName,
+        System.Func<T, float> get, System.Action<T, float> set) where T : GreyPrimitive
+    {
+        float value = get(active);
+        bool mixed = false;
+        foreach (var p in selected)
+            if (p is T t && get(t) != value) { mixed = true; break; }
+
+        EditorGUI.BeginChangeCheck();
+        EditorGUI.showMixedValue = mixed;
+        float next = EditorGUILayout.FloatField(label, value);
+        EditorGUI.showMixedValue = false;
+        if (EditorGUI.EndChangeCheck())
+            ApplyToSelection<T>(selected, undoName, null, p => set(p, next));
+    }
+
+    static bool HasRoadFaces(Greyroad road) => !road.IsLedge && road.ActiveFaces != null && road.ActiveFaces.Length == 6;
+
+    static void DrawRoadFaces(Greyroad road, List<GreyPrimitive> selected)
     {
         EditorGUILayout.LabelField("Faces", EditorStyles.miniBoldLabel);
         var faces = road.ActiveFaces;
@@ -266,26 +282,30 @@ class GPWindowOverlay : Overlay
                 for (int col = 0; col < 2; col++)
                 {
                     int idx = row * 2 + col;
+                    bool mixed = false;
+                    foreach (var p in selected)
+                        if (p is Greyroad r && HasRoadFaces(r) && r.ActiveFaces[idx] != faces[idx]) { mixed = true; break; }
+
+                    EditorGUI.BeginChangeCheck();
+                    EditorGUI.showMixedValue = mixed;
                     bool v = EditorGUILayout.ToggleLeft(k_RoadFaces[idx], faces[idx], GUILayout.Width(80f));
-                    if (v != faces[idx])
-                        Apply(road, "Greyroad Face", () => road.ActiveFaces[idx] = v);
+                    EditorGUI.showMixedValue = false;
+                    if (EditorGUI.EndChangeCheck())
+                        ApplyToSelection<Greyroad>(selected, "Greyroad Face", HasRoadFaces, r => r.ActiveFaces[idx] = v);
                 }
             }
         }
     }
 
-    static void DrawLedgeFunctions(Greyroad ledge)
+    static void DrawLedgeFunctions(List<GreyPrimitive> selected)
     {
         EditorGUILayout.LabelField("Ledge", EditorStyles.miniBoldLabel);
         if (GUILayout.Button(k_UnlinkLedge))
-        {
-            GPEdit.UnlinkLedge(ledge);
-            GUIUtility.ExitGUI();
-        }
+            RunOnSelection<Greyroad>(selected, "Unlink Ledge", r => r.IsLedge, GPEdit.UnlinkLedge);
     }
 
-    /// <summary>Link a selected end vertex to another road; unlink linked ends.</summary>
-    static void DrawRoadLinkFunctions(Greyroad road)
+    /// <summary>Link a selected end vertex of the active road to another road; unlink linked ends of the selection.</summary>
+    static void DrawRoadLinkFunctions(Greyroad road, List<GreyPrimitive> selected)
     {
         EditorGUILayout.LabelField("Link", EditorStyles.miniBoldLabel);
         if (GPEdit.LinkPickActive)
@@ -300,24 +320,25 @@ class GPWindowOverlay : Overlay
         using (new EditorGUI.DisabledScope(!linkable))
             if (GUILayout.Button(k_LinkEnd)) GPEdit.BeginRoadLink(road, atEnd);
 
-        if (!road.IsBranch && !road.IsEndBranch) return;
+        bool startLinked = false, endLinked = false;
+        foreach (var p in selected)
+            if (p is Greyroad r && !r.IsLedge)
+            {
+                startLinked |= r.IsBranch;
+                endLinked |= r.IsEndBranch;
+            }
+        if (!startLinked && !endLinked) return;
         using (new EditorGUILayout.HorizontalScope())
         {
-            if (road.IsBranch && GUILayout.Button(k_UnlinkStart))
-            {
-                GPEdit.UnlinkBranch(road, false);
-                GUIUtility.ExitGUI();
-            }
-            if (road.IsEndBranch && GUILayout.Button(k_UnlinkEnd))
-            {
-                GPEdit.UnlinkBranch(road, true);
-                GUIUtility.ExitGUI();
-            }
+            if (startLinked && GUILayout.Button(k_UnlinkStart))
+                RunOnSelection<Greyroad>(selected, "Unlink Road", r => !r.IsLedge && r.IsBranch, r => GPEdit.UnlinkBranch(r, false));
+            if (endLinked && GUILayout.Button(k_UnlinkEnd))
+                RunOnSelection<Greyroad>(selected, "Unlink Road", r => !r.IsLedge && r.IsEndBranch, r => GPEdit.UnlinkBranch(r, true));
         }
     }
 
-    /// <summary>Link a selected end vertex to another pipe; unlink linked ends.</summary>
-    static void DrawPipeLinkFunctions(Greypipe pipe)
+    /// <summary>Link a selected end vertex of the active pipe to another pipe; unlink linked ends of the selection.</summary>
+    static void DrawPipeLinkFunctions(Greypipe pipe, List<GreyPrimitive> selected)
     {
         EditorGUILayout.LabelField("Link", EditorStyles.miniBoldLabel);
         if (GPEdit.PipeLinkPickActive)
@@ -332,20 +353,20 @@ class GPWindowOverlay : Overlay
         using (new EditorGUI.DisabledScope(!linkable))
             if (GUILayout.Button(k_LinkPipeEnd)) GPEdit.BeginPipeLink(pipe, atEnd);
 
-        bool startLinked = pipe.IsAnchored(false), endLinked = pipe.IsAnchored(true);
+        bool startLinked = false, endLinked = false;
+        foreach (var p in selected)
+            if (p is Greypipe other)
+            {
+                startLinked |= other.IsAnchored(false);
+                endLinked |= other.IsAnchored(true);
+            }
         if (!startLinked && !endLinked) return;
         using (new EditorGUILayout.HorizontalScope())
         {
             if (startLinked && GUILayout.Button(k_UnlinkPipeStart))
-            {
-                GPEdit.UnlinkPipeEnd(pipe, false);
-                GUIUtility.ExitGUI();
-            }
+                RunOnSelection<Greypipe>(selected, "Unlink Pipe", p => p.IsAnchored(false), p => GPEdit.UnlinkPipeEnd(p, false));
             if (endLinked && GUILayout.Button(k_UnlinkPipeEnd))
-            {
-                GPEdit.UnlinkPipeEnd(pipe, true);
-                GUIUtility.ExitGUI();
-            }
+                RunOnSelection<Greypipe>(selected, "Unlink Pipe", p => p.IsAnchored(true), p => GPEdit.UnlinkPipeEnd(p, true));
         }
     }
 
@@ -359,13 +380,41 @@ class GPWindowOverlay : Overlay
         }
     }
 
-    /// <summary>Register undo, mutate, then rebuild the primitive and everything derived from it.</summary>
-    static void Apply(GreyPrimitive gp, string undoName, System.Action mutate)
+    /// <summary>
+    /// As one undo step, for every selected <typeparamref name="T"/> that passes <paramref name="include"/>
+    /// (null = all): register undo, mutate, then rebuild it and everything derived from it.
+    /// </summary>
+    static void ApplyToSelection<T>(List<GreyPrimitive> selected, string undoName, System.Func<T, bool> include,
+        System.Action<T> mutate) where T : GreyPrimitive
     {
-        Undo.RegisterCompleteObjectUndo(gp, undoName);
-        mutate();
-        GreyPrimitiveEditor.RebuildPrimitiveAndDependents(gp);
-        EditorUtility.SetDirty(gp);
+        Undo.IncrementCurrentGroup();
+        int group = Undo.GetCurrentGroup();
+        Undo.SetCurrentGroupName(undoName);
+        foreach (var p in selected)
+        {
+            if (!(p is T t) || (include != null && !include(t))) continue;
+            Undo.RegisterCompleteObjectUndo(t, undoName);
+            mutate(t);
+            GreyPrimitiveEditor.RebuildPrimitiveAndDependents(t);
+            EditorUtility.SetDirty(t);
+        }
+        Undo.CollapseUndoOperations(group);
+    }
+
+    /// <summary>
+    /// Runs a function that records its own undo (an Unlink) on every selected <typeparamref name="T"/> that
+    /// passes <paramref name="include"/>, merged into one undo step, then ends the GUI pass.
+    /// </summary>
+    static void RunOnSelection<T>(List<GreyPrimitive> selected, string undoName, System.Func<T, bool> include,
+        System.Action<T> action) where T : GreyPrimitive
+    {
+        Undo.IncrementCurrentGroup();
+        int group = Undo.GetCurrentGroup();
+        foreach (var p in selected)
+            if (p is T t && include(t)) action(t);
+        Undo.SetCurrentGroupName(undoName);
+        Undo.CollapseUndoOperations(group);
+        GUIUtility.ExitGUI();
     }
 }
 #endif
