@@ -1239,9 +1239,19 @@ sealed class GPSplinePipe : GPSpline
         // The pivots of the pipes sharing this spline move with this pipe's. Their vertices are not
         // recorded: an undo restores this pipe's, and its rebuild copies them to the others.
         using var sharedScope = ListPool<Greypipe>.Get(out var shared);
+        using var posesScope = ListPool<(Transform child, Pose pose)>.Get(out var childPoses);
         _p.GetSharedSplinePipes(shared);
-        foreach (var pipe in shared) Undo.RecordObject(pipe.transform, "Recenter");
+        GreyPrimitiveEditor.RecordChildWorldPoses(_p.transform, childPoses, "Recenter");
+        foreach (var pipe in shared)
+        {
+            Undo.RecordObject(pipe.transform, "Recenter");
+            GreyPrimitiveEditor.RecordChildWorldPoses(pipe.transform, childPoses, "Recenter");
+        }
+        // A sharing pipe parented under another one takes its pivot change from Greypipe.RecenterPivot.
+        childPoses.RemoveAll(entry => entry.child.TryGetComponent(out Greypipe pipe)
+            && (ReferenceEquals(pipe, _p) || shared.Contains(pipe)));
         _p.RecenterPivot();
+        GreyPrimitiveEditor.RestoreChildWorldPoses(childPoses);
         foreach (var pipe in shared) EditorUtility.SetDirty(pipe.transform);
     }
     public override void Rebuild() => _p.RebuildMesh();
@@ -1294,7 +1304,13 @@ sealed class GPSplineRoad : GPSpline
     public override void InsertVertex(int seg, float t) => _r.InsertVertex(seg, t);
     public override void ExtendFromEdge(int i, Vector3 localPos) => _r.ExtendFromEdge(i, localPos);
     public override bool RemoveVertex(int i) => _r.RemoveVertex(i);
-    public override void RecenterPivot() => _r.RecenterPivot();
+    public override void RecenterPivot()
+    {
+        using var posesScope = ListPool<(Transform child, Pose pose)>.Get(out var childPoses);
+        GreyPrimitiveEditor.RecordChildWorldPoses(_r.transform, childPoses, "Recenter");
+        _r.RecenterPivot();
+        GreyPrimitiveEditor.RestoreChildWorldPoses(childPoses);
+    }
     public override void Rebuild() => _r.RebuildMesh();
 
     public override Vector3 EvaluateSplineWorld(int seg, float t) => _r.EvaluateSplineWorld(seg, t);

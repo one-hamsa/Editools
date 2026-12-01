@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.Pool;
@@ -236,14 +237,11 @@ public class GreyPrimitiveEditor : Editor
         Undo.RegisterCompleteObjectUndo(gb, "Recenter Greybox Pivot");
         Undo.RegisterCompleteObjectUndo(gb.transform, "Recenter Greybox Pivot");
 
-        for (int i = 0; i < gb.transform.childCount; i++)
-        {
-            var child = gb.transform.GetChild(i);
-            Undo.RegisterCompleteObjectUndo(child, "Recenter Greybox Pivot");
-            child.localPosition -= center;
-        }
-
+        using var posesScope = ListPool<(Transform child, Pose pose)>.Get(out var childPoses);
+        RecordChildWorldPoses(gb.transform, childPoses, "Recenter Greybox Pivot");
         gb.transform.position += gb.transform.TransformVector(center);
+        RestoreChildWorldPoses(childPoses);
+
         for (int i = 0; i < corners.Length; i++)
             corners[i] -= center;
 
@@ -253,6 +251,27 @@ public class GreyPrimitiveEditor : Editor
             GreyBooleanOrchestrator.ReBakeFrom(gb);
         }
         EditorUtility.SetDirty(gb);
+    }
+
+    // A pivot recenter moves and rotates the primitive's transform. Record its children's world poses before
+    // it and restore them after it, so children (Boolean Operators and anything else parented under it) stay put.
+    internal static void RecordChildWorldPoses(Transform parent, List<(Transform child, Pose pose)> poses, string undoName)
+    {
+        for (int i = 0; i < parent.childCount; i++)
+        {
+            var child = parent.GetChild(i);
+            Undo.RecordObject(child, undoName);
+            poses.Add((child, new Pose(child.position, child.rotation)));
+        }
+    }
+
+    internal static void RestoreChildWorldPoses(List<(Transform child, Pose pose)> poses)
+    {
+        foreach (var (child, pose) in poses)
+        {
+            child.SetPositionAndRotation(pose.position, pose.rotation);
+            EditorUtility.SetDirty(child);
+        }
     }
 
     // The Boolean controls are exposed on Greybox, Greyroad (roads and ledges), Greypipe, linked groups and

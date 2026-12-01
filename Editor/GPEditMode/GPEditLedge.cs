@@ -1184,7 +1184,12 @@ static partial class GPEdit
             }
         }
 
-        ledge.RecenterPivot();
+        using (ListPool<(Transform child, Pose pose)>.Get(out var childPoses))
+        {
+            GreyPrimitiveEditor.RecordChildWorldPoses(ledge.transform, childPoses, label);
+            ledge.RecenterPivot();
+            GreyPrimitiveEditor.RestoreChildWorldPoses(childPoses);
+        }
         GreyPrimitiveEditor.RebuildPrimitiveAndDependents(ledge);
         EditorUtility.SetDirty(ledge);
         EditorUtility.SetDirty(source);

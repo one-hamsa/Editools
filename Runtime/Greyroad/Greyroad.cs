@@ -72,7 +72,8 @@ public class Greyroad : GreyPrimitive
 
     [SerializeField]
     [Tooltip("Multiplier for ring density along the road's length. At 1 a ring step is about as long as a " +
-             "box cell at the same density, in world units. Bends add rings whatever the density, also scaled by this.")]
+             "box cell at the same density, in world units. Bends add rings whatever the density, also scaled by this. " +
+             "On a ledge it multiplies the source road's ring density (1 = same rings as the road).")]
     float _lengthSubdivMultiplier = 1f;
 
     [SerializeField]
@@ -1488,9 +1489,10 @@ public class Greyroad : GreyPrimitive
     /// Ring frames of this road's own spline between two path parameters, in local space. A draft keeps
     /// only the rings the bends need; a <paramref name="ringSpacing"/> (world units) spaces them evenly.
     /// </summary>
-    RingFrame[] BuildFrames(float density, float from, float to, bool draft = false, float ringSpacing = 0f)
+    RingFrame[] BuildFrames(float density, float from, float to, bool draft = false, float ringSpacing = 0f,
+        float lengthSubdivScale = 1f)
     {
-        var samples = SampleSpline(density, from, to, draft, ringSpacing);
+        var samples = SampleSpline(density, from, to, draft, ringSpacing, lengthSubdivScale);
         var frames = new RingFrame[samples.Count];
         Vector3 refUp = transform.InverseTransformDirection(Vector3.up).normalized;
         ComputeRingFrames(samples, frames, refUp);
@@ -1506,7 +1508,8 @@ public class Greyroad : GreyPrimitive
     RingFrame[] BuildLedgeFrames(bool draft = false, float ringSpacing = 0f)
     {
         var source = _ledgeSource;
-        var frames = source.BuildFrames(source.ComputeEffectiveDensity(), _ledgeStart, _ledgeEnd, draft, ringSpacing);
+        var frames = source.BuildFrames(source.ComputeEffectiveDensity(), _ledgeStart, _ledgeEnd, draft, ringSpacing,
+            Mathf.Max(0.1f, _lengthSubdivMultiplier));
         Transform from = source.transform, to = transform;
         Vector3 refUp = from.InverseTransformDirection(Vector3.up).normalized;
         for (int i = 0; i < frames.Length; i++)
@@ -1889,9 +1892,10 @@ public class Greyroad : GreyPrimitive
     /// with the full road; exact samples are added at <paramref name="from"/> and <paramref name="to"/>.
     /// A segment gets one ring step per world unit of its length at density 1 (times the length
     /// multiplier), plus one per 5 degrees it turns, placed where it turns; a density of 0 leaves only
-    /// the turning ones.
+    /// the turning ones. <paramref name="lengthSubdivScale"/> scales the length multiplier (a ledge's own one).
     /// </summary>
-    List<SplineSample> SampleSpline(float density, float from, float to, bool draft = false, float ringSpacing = 0f)
+    List<SplineSample> SampleSpline(float density, float from, float to, bool draft = false, float ringSpacing = 0f,
+        float lengthSubdivScale = 1f)
     {
         var samples = new List<SplineSample>(64);
         int vertCount = _vertices.Count;
@@ -1990,7 +1994,7 @@ public class Greyroad : GreyPrimitive
         ComputeMonotoneTangents(heightVals, vertexLen, heightTan, smoothing);
         ComputeMonotoneTangents(bankVals,   vertexLen, bankTan,   smoothing);
 
-        float lengthMultiplier = Mathf.Max(0.1f, _lengthSubdivMultiplier) * GetManagerLengthMultiplier();
+        float lengthMultiplier = Mathf.Max(0.1f, _lengthSubdivMultiplier) * GetManagerLengthMultiplier() * lengthSubdivScale;
         // Ring steps per world unit and per degree of turning. A draft keeps only the rings the bends need.
         float stepsPerUnit = draft ? 0f : ringSpacing > 0f ? 1f / ringSpacing : density * lengthMultiplier;
         float stepsPerDegree = draft || ringSpacing > 0f ? 1f / 10f : lengthMultiplier / 5f;
