@@ -18,6 +18,8 @@ with screenshot capture, and a set of scene editing accelerators.
 - `Runtime/Greypipe/Greypipe.cs` — spline-based tube/pipe grey primitive
 - `Runtime/Greyroad/Greyroad.cs` — spline-based road grey primitive (with banking)
 - `Runtime/Greyquad/Greyquad.cs` — flat quad grey primitive (center pivot, +Y normal, no collider)
+- `Runtime/Greybox/GreySymmetryPlane.cs` — mirror plane for the grey primitives under it (settings, handle and generated-object references)
+- `Runtime/Greybox/GreySymmetryPlaneHandle.cs` — the object that positions the mirror plane; draws it in the Scene View with Gizmos on or off
 - `Runtime/Editools.asmdef` — runtime assembly, all platforms
 
 ### Editor
@@ -30,6 +32,8 @@ with screenshot capture, and a set of scene editing accelerators.
 - `Editor/Greybox/GreyPrimitiveSettings.cs` — Grey Primitives gate + shared creation defaults (read from `EditoolsSettings`) + `PlacePrimitive`
 - `Editor/Greybox/GreyboxSettings.cs` — Greybox default scale + GameObject/3D Object/Greybox menu item + Ctrl+G shortcut
 - `Editor/Greyquad/GreyquadSettings.cs` — Greyquad default size pref + menu item + Ctrl+Q creation shortcut
+- `Editor/Greybox/GreySymmetryPlaneEditor.cs` — Grey Symmetry Plane and Plane Handle inspectors (Create Plane Handle, Update Symmetry, Clear) + GameObject/3D Object/Grey Symmetry Plane menu item
+- `Editor/Greybox/GreySymmetryBake.cs` — Grey Symmetry Plane update: classifies primitives against the plane, creates mirrored copies, cuts meshes that cross it
 - `Editor/HierarchyHeatmap/HierarchyHeatmap.cs` — recent-selection heatmap in Hierarchy
 - `Editor/QuickTransform/QuickTransform.cs` — hold W/E/R + drag whole-object transform tool
 - `Editor/QuickTransform/QuickTransformConfig.cs` — per-project config SO for QuickTransform
@@ -648,6 +652,49 @@ wall, inner wall, each end, each arc edge) has its own vertices, so the edges be
 hard. One builder (`Greypipe.BuildSurfaces`) lists the surfaces as grids of quads and triangle
 fans for both the render mesh and the Boolean solid.
 
+### 12a. Grey Symmetry Plane (Runtime + Editor)
+
+`GreySymmetryPlane` makes the grey primitives under it in the hierarchy symmetric across a plane.
+The plane is positioned by a separate child object, the **Plane Handle**
+(`GreySymmetryPlaneHandle`): it passes through the handle and faces the handle's Z axis, so the
+plane moves and rotates without the geometry. `Keep Back Side` selects which side is kept. It is
+not related to the symmetric (Alt-drag) editing of Edit Mode.
+
+**Use.** Create it with GameObject > 3D Object > Grey Symmetry Plane (or add the component to the
+parent of existing geometry and press **Create Plane Handle**), parent the primitives under it,
+place the handle, press **Update Symmetry**. The buttons are in the inspector of both objects.
+Nothing updates on its own. **Clear** removes the generated objects and shows everything the last
+update hid.
+
+**Plane display.** The handle draws the plane (`Display Size`), an arrow toward the kept side and
+a square at its center that selects the handle on click. It draws from `SceneView.duringSceneGui`,
+subscribed in `OnEnable` / `OnDisable` (`[ExecuteAlways]`), so it shows with Gizmos off and does no
+per-frame work. The fill is not pickable.
+
+**What an update does.** Each visible primitive under the plane (active, renderer enabled) is
+handled as its own object; nothing is merged.
+- **Kept side:** a mirrored copy is created. The copy references the source's Mesh objects and
+  materials, so no mesh is computed, and a rebuild of the source also changes the copy. A move of
+  the source needs a new update.
+- **Other side:** the primitive is hidden. Its GameObject is deactivated; when it is an ancestor
+  of a kept primitive, its MeshRenderer and MeshCollider are disabled instead.
+- **Crossing the plane:** the primitive is hidden and replaced by its kept half and that half's
+  mirrored copy. The half keeps the vertices, triangle order, submeshes and materials of the
+  source on the kept side. Triangles that cross the plane are cut along it, with interpolated
+  normals and UVs. The cut is not capped. A collider mesh is cut the same way.
+- `Plane Tolerance` is the distance within which geometry counts as lying on the plane.
+
+**Generated objects.** They are under the child `Symmetry Output`, which takes the pose the handle
+had at the update: `Cut` holds the kept halves,
+`Mirrored` (Z scale -1) holds the mirrored copies. They are plain MeshFilter / MeshRenderer /
+MeshCollider objects, not grey primitives, with the source's layer, tag, static flags and
+renderer and collider settings. Scene View picking is disabled on them. Every update replaces
+them, so an edit to them is lost: edit the sources.
+
+**Limits.** An update runs in a scene only, not in Prefab Mode or on a prefab asset. Objects that
+are not grey primitives are not mirrored and not hidden. A Transform cannot hold shear, so a
+source under rotated, non-uniformly scaled parents is mirrored without it.
+
 ### 13. Grey Primitive Edit Mode (Editor, `Editor/GPEditMode/`)
 
 A continuous, always-on editing layer for the **selected** Grey Primitive (Greybox / Greypipe /
@@ -793,7 +840,9 @@ the RMB split loop with a faint green wire. Active RMB drags stay green.
 
 All selected primitives expose their controls concurrently, including recursive Boolean
 operands. Only the nearest eligible control handles input, and an active drag remains bound
-to its original object. The properties panel edits the active primitive.
+to its original object. The properties panel shows the active primitive's values (a dash where the
+selection differs); a property edit and the Unlink buttons apply to every selected primitive they fit,
+as one undo step. Link and the Operator pick act on the active primitive only.
 The Grey Primitive window opens only while every selected object is a Grey Primitive of the
 same type (one or more Greyboxes, Greypipes, Greyroads, ...). It stays closed when the
 selection mixes primitive types or includes any non-primitive object, and re-evaluates on

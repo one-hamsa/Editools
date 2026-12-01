@@ -230,7 +230,8 @@ static class EditoolsFunctions
 			Id = "grey-primitives", Name = "Grey Primitives", Category = EditoolsCategory.SceneTools,
 			Tooltip = "Procedural primitives for level blockout.\n\n" +
 				"Greybox - Ctrl+G - deformable box. Press again while placing to fit it to the previous selection.\n" +
-				"Greypipe - Ctrl+T - spline tube.\nGreyroad - Ctrl+R - spline road.\nGreyquad - Ctrl+Q - flat quad.\n\n" +
+				"Greypipe - Ctrl+T - spline tube.\nGreyroad - Ctrl+R - spline road.\nGreyquad - Ctrl+Q - flat quad.\n" +
+				"Grey Symmetry Plane - GameObject > 3D Object - mirrors the primitives under it across its plane.\n\n" +
 				"Alt+~ toggles Edit Mode on the selected primitives.",
 			DrawSettings = DrawGreyPrimitiveSettings,
 		}, s => s.greyPrimitivesEnabled, (s, v) => s.greyPrimitivesEnabled = v));
