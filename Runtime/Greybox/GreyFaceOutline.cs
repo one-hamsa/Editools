@@ -124,9 +124,11 @@ internal sealed class GreyFaceOutline
             var contours = AllContours(_faces);
             var columns = FittedLines(contours, true, Bounds.left, Bounds.right, targetA, fixedColumns);
             var rows = FittedLines(contours, false, Bounds.top, Bounds.bottom, targetB);
-            var grid = FitGrid(columns, rows, contours, k_SnapFraction * Math.Min(targetA, targetB), fixedColumns);
+            double snap = k_SnapFraction * Math.Min(targetA, targetB);
+            var grid = FitGrid(columns, rows, contours, snap, fixedColumns);
             using var vertexLease = DictionaryPool<IntPoint, int>.Get(out var vertexIds);
-            if (!MeshFaces(_faces, grid, columns.Count, rows.Count, vertexIds, vertices, triangles))
+            var crossed = new bool[Math.Max(0, (columns.Count - 1) * (rows.Count - 1))];
+            if (!MeshFaces(_faces, grid, columns, rows, (long)Math.Ceiling(Math.Max(snap, 0d)) + 1, crossed, vertexIds, vertices, triangles))
             { error = "Face outline could not be completely triangulated."; return false; }
             double area = 0d;
             for (int i = 0; i < triangles.Count; i += 3)
@@ -307,9 +309,44 @@ internal sealed class GreyFaceOutline
         long toleranceSquared = tolerance * tolerance;
         using var pointLease = ListPool<IntPoint>.Get(out var points);
         foreach (var path in paths) points.AddRange(path);
-        for (int i = 1; i < points.Count; i++)
-            for (int j = 0; j < i; j++)
-                if (DistanceSquared(points[i], points[j]) <= toleranceSquared) { points[i] = points[j]; break; }
+        if (points.Count == 0) return;
+
+        // The points that stay after welding are kept in square buckets, about one point per bucket and
+        // never smaller than the tolerance, so a point or an edge only looks at the points near it.
+        long minX = points[0].X, maxX = minX, minY = points[0].Y, maxY = minY;
+        foreach (var p in points)
+        {
+            minX = Math.Min(minX, p.X); maxX = Math.Max(maxX, p.X);
+            minY = Math.Min(minY, p.Y); maxY = Math.Max(maxY, p.Y);
+        }
+        long bucketSize = Math.Max(Math.Max(tolerance, 1L),
+            (long)Math.Ceiling(Math.Max(maxX - minX, maxY - minY) / Math.Sqrt(points.Count)));
+        // Per bucket, the last point kept in it; per point, the one kept in its bucket before it (-1: none).
+        using var bucketLease = DictionaryPool<(long, long), int>.Get(out var lastInBucket);
+        using var chainLease = ListPool<int>.Get(out var previousInBucket);
+
+        // Each point moves onto the earliest point within the tolerance of it.
+        for (int i = 0; i < points.Count; i++)
+        {
+            IntPoint p = points[i];
+            long bucketX = FloorDivide(p.X, bucketSize), bucketY = FloorDivide(p.Y, bucketSize);
+            int target = -1;
+            for (long y = bucketY - 1; y <= bucketY + 1; y++)
+                for (long x = bucketX - 1; x <= bucketX + 1; x++)
+                {
+                    if (!lastInBucket.TryGetValue((x, y), out int j)) continue;
+                    for (; j >= 0; j = previousInBucket[j])
+                        if ((target < 0 || j < target) && DistanceSquared(p, points[j]) <= toleranceSquared) target = j;
+                }
+            if (target >= 0)
+            {
+                points[i] = points[target];
+                previousInBucket.Add(-1);
+                continue;
+            }
+            previousInBucket.Add(lastInBucket.TryGetValue((bucketX, bucketY), out int last) ? last : -1);
+            lastInBucket[(bucketX, bucketY)] = i;
+        }
         int next = 0;
         foreach (var path in paths)
             for (int k = 0; k < path.Count; k++) path[k] = points[next++];
@@ -324,11 +361,32 @@ internal sealed class GreyFaceOutline
                 IntPoint a = path[k], b = path[(k + 1) % path.Count];
                 welded.Add(a);
                 inserts.Clear();
-                foreach (var p in points)
+                long lowX = Math.Min(a.X, b.X), highX = Math.Max(a.X, b.X);
+                long firstColumn = FloorDivide(lowX - tolerance, bucketSize), lastColumn = FloorDivide(highX + tolerance, bucketSize);
+                for (long x = firstColumn; x <= lastColumn; x++)
                 {
-                    if (p.Equals(a) || p.Equals(b)) continue;
-                    double t = ProjectOnSegment(p, a, b, out double distanceSquared);
-                    if (t > 0d && t < 1d && distanceSquared <= toleranceSquared) inserts.Add((t, p));
+                    // The Y range of the stretch of the edge that a point of this column of buckets can lie on.
+                    long lowY = Math.Min(a.Y, b.Y), highY = Math.Max(a.Y, b.Y);
+                    if (a.X != b.X)
+                    {
+                        double fromX = Math.Max(lowX, x * bucketSize - tolerance), toX = Math.Min(highX, (x + 1) * bucketSize + tolerance);
+                        double slope = ((double)b.Y - a.Y) / ((double)b.X - a.X);
+                        double fromY = a.Y + (fromX - a.X) * slope, toY = a.Y + (toX - a.X) * slope;
+                        lowY = (long)Math.Floor(Math.Min(fromY, toY)) - 1;
+                        highY = (long)Math.Ceiling(Math.Max(fromY, toY)) + 1;
+                    }
+                    long firstRow = FloorDivide(lowY - tolerance, bucketSize), lastRow = FloorDivide(highY + tolerance, bucketSize);
+                    for (long y = firstRow; y <= lastRow; y++)
+                    {
+                        if (!lastInBucket.TryGetValue((x, y), out int j)) continue;
+                        for (; j >= 0; j = previousInBucket[j])
+                        {
+                            IntPoint p = points[j];
+                            if (p.Equals(a) || p.Equals(b)) continue;
+                            double t = ProjectOnSegment(p, a, b, out double distanceSquared);
+                            if (t > 0d && t < 1d && distanceSquared <= toleranceSquared) inserts.Add((t, p));
+                        }
+                    }
                 }
                 inserts.Sort((x, y) => x.t.CompareTo(y.t));
                 foreach (var insert in inserts)
@@ -336,6 +394,13 @@ internal sealed class GreyFaceOutline
             }
             paths[pathIndex] = welded;
         }
+    }
+
+    /// <summary>Quotient rounded toward negative infinity; <paramref name="divisor"/> is positive.</summary>
+    static long FloorDivide(long value, long divisor)
+    {
+        long quotient = value / divisor;
+        return value % divisor < 0 ? quotient - 1 : quotient;
     }
 
     /// <summary>Parameter of <paramref name="p"/>'s projection on segment ab (0 at a, 1 at b) and its squared distance from the segment.</summary>
@@ -398,9 +463,16 @@ internal sealed class GreyFaceOutline
         return contours;
     }
 
-    static bool MeshFaces(PolyNode parent, IntPoint[] grid, int width, int height,
+    /// <summary>
+    /// Clips every face under <paramref name="parent"/> by the grid cells and triangulates the pieces.
+    /// <paramref name="columns"/> and <paramref name="rows"/> are the grid's lines and <paramref name="reach"/>
+    /// is the most a grid point lies off its lines' crossing. <paramref name="crossed"/> is working space,
+    /// one entry per cell.
+    /// </summary>
+    static bool MeshFaces(PolyNode parent, IntPoint[] grid, List<long> columns, List<long> rows, long reach, bool[] crossed,
         Dictionary<IntPoint, int> ids, List<IntPoint> vertices, List<int> triangles)
     {
+        int width = columns.Count, height = rows.Count;
         var cell = new List<IntPoint>(4) { default, default, default, default };
         foreach (var face in parent.Childs)
         {
@@ -408,6 +480,7 @@ internal sealed class GreyFaceOutline
             {
                 var paths = RegionPaths(face);
                 var bounds = Clipper.GetBounds(paths);
+                MarkCrossedCells(paths, grid, columns, rows, reach, crossed);
                 for (int y = 0; y + 1 < height; y++)
                     for (int x = 0; x + 1 < width; x++)
                     {
@@ -417,13 +490,102 @@ internal sealed class GreyFaceOutline
                             || Math.Min(Math.Min(cell[0].X, cell[1].X), Math.Min(cell[2].X, cell[3].X)) > bounds.right
                             || Math.Max(Math.Max(cell[0].Y, cell[1].Y), Math.Max(cell[2].Y, cell[3].Y)) < bounds.top
                             || Math.Min(Math.Min(cell[0].Y, cell[1].Y), Math.Min(cell[2].Y, cell[3].Y)) > bounds.bottom) continue;
+                        // A cell no edge of the face runs through lies whole inside the face or whole outside
+                        // it, which its centre tells: no clipping is needed. A centre on the outline does not tell.
+                        if (!crossed[y * (width - 1) + x] && ConvexCell(cell[0], cell[1], cell[2], cell[3]))
+                        {
+                            int side = SideOfRegion(paths, new IntPoint(
+                                (cell[0].X + cell[1].X + cell[2].X + cell[3].X) / 4, (cell[0].Y + cell[1].Y + cell[2].Y + cell[3].Y) / 4));
+                            if (side == 0) continue;
+                            if (side > 0)
+                            {
+                                if (!TriangulateContour(cell, ids, vertices, triangles)) return false;
+                                continue;
+                            }
+                        }
                         if (!Intersect(paths, cell, out var piece)
                             || !TriangulateRegions(piece, ids, vertices, triangles, 0)) return false;
                     }
             }
-            if (!MeshFaces(face, grid, width, height, ids, vertices, triangles)) return false;
+            if (!MeshFaces(face, grid, columns, rows, reach, crossed, ids, vertices, triangles)) return false;
         }
         return true;
+    }
+
+    /// <summary>
+    /// Sets <paramref name="crossed"/> (row-major, one entry per cell) for every grid cell an edge of
+    /// <paramref name="paths"/> runs through. An edge that only follows a side of a cell or touches a corner
+    /// does not run through it.
+    /// </summary>
+    static void MarkCrossedCells(List<List<IntPoint>> paths, IntPoint[] grid, List<long> columns, List<long> rows, long reach,
+        bool[] crossed)
+    {
+        int width = columns.Count, height = rows.Count;
+        Array.Clear(crossed, 0, crossed.Length);
+        foreach (var path in paths)
+            for (int i = 0; i < path.Count; i++)
+            {
+                IntPoint a = path[i], b = path[(i + 1) % path.Count];
+                // The cells whose corners, each within reach of its lines' crossing, can lie around the edge.
+                int firstX = Math.Max(0, FirstLineAtLeast(columns, Math.Min(a.X, b.X) - reach) - 1);
+                int lastX = Math.Min(width - 2, FirstLineAtLeast(columns, Math.Max(a.X, b.X) + reach + 1) - 1);
+                int firstY = Math.Max(0, FirstLineAtLeast(rows, Math.Min(a.Y, b.Y) - reach) - 1);
+                int lastY = Math.Min(height - 2, FirstLineAtLeast(rows, Math.Max(a.Y, b.Y) + reach + 1) - 1);
+                for (int y = firstY; y <= lastY; y++)
+                    for (int x = firstX; x <= lastX; x++)
+                    {
+                        int cell = y * (width - 1) + x;
+                        if (crossed[cell]) continue;
+                        int i00 = y * width + x;
+                        crossed[cell] = EdgeEntersCell(a, b, grid[i00], grid[i00 + 1], grid[i00 + width + 1], grid[i00 + width]);
+                    }
+            }
+    }
+
+    /// <summary>Index of the first of the sorted <paramref name="lines"/> at or above <paramref name="value"/>; their count when none is.</summary>
+    static int FirstLineAtLeast(List<long> lines, long value)
+    {
+        int low = 0, high = lines.Count;
+        while (low < high)
+        {
+            int middle = (low + high) / 2;
+            if (lines[middle] < value) low = middle + 1;
+            else high = middle;
+        }
+        return low;
+    }
+
+    /// <summary>
+    /// False when segment ab stays out of the inside of the convex cell q0..q3 (wound as
+    /// <see cref="ConvexCell"/> takes it): both its ends lie on or beyond one side of the cell, or the
+    /// whole cell lies on or to one side of its line.
+    /// </summary>
+    static bool EdgeEntersCell(IntPoint a, IntPoint b, IntPoint q0, IntPoint q1, IntPoint q2, IntPoint q3)
+    {
+        if (Cross(q0, q1, a) <= 0d && Cross(q0, q1, b) <= 0d) return false;
+        if (Cross(q1, q2, a) <= 0d && Cross(q1, q2, b) <= 0d) return false;
+        if (Cross(q2, q3, a) <= 0d && Cross(q2, q3, b) <= 0d) return false;
+        if (Cross(q3, q0, a) <= 0d && Cross(q3, q0, b) <= 0d) return false;
+        double s0 = Cross(a, b, q0), s1 = Cross(a, b, q1), s2 = Cross(a, b, q2), s3 = Cross(a, b, q3);
+        if (s0 >= 0d && s1 >= 0d && s2 >= 0d && s3 >= 0d) return false;
+        if (s0 <= 0d && s1 <= 0d && s2 <= 0d && s3 <= 0d) return false;
+        return true;
+    }
+
+    /// <summary>
+    /// Where a point lies in a face given as its contour followed by its holes (see <see cref="RegionPaths"/>):
+    /// 1 inside the face, 0 outside it or in a hole, -1 on the contour or on a hole's.
+    /// </summary>
+    static int SideOfRegion(List<List<IntPoint>> paths, IntPoint point)
+    {
+        int inContour = Clipper.PointInPolygon(point, paths[0]);
+        if (inContour <= 0) return inContour;
+        for (int i = 1; i < paths.Count; i++)
+        {
+            int inHole = Clipper.PointInPolygon(point, paths[i]);
+            if (inHole != 0) return inHole > 0 ? 0 : -1;
+        }
+        return 1;
     }
 
     static List<List<IntPoint>> RegionPaths(PolyNode face)

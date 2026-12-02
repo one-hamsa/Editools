@@ -1247,8 +1247,10 @@ Booleans while the Edit Mode hook is live.
   its own and skips the cells an Operator's bounds do not reach. Reason: on a bent pipe every
   wall triangle has a plane of its own, and one BSP over all of them splits each wall by the
   planes of the others (measured: about 6 times the fragments, which the strip and face
-  rebuild then pays for). A road is one solid (cell 0). A pipe used as an Operator is taken as
-  one solid, without the faces between cells. Dropping the faces between cells after the cut is
+  rebuild then pays for). A road is one solid (cell 0). A pipe used as an Operator of a Subject
+  that is not curved is also cut in cells (see "Operators in cells" below); as an Operator of a
+  curved Subject it is taken as one solid, without the faces between cells. Dropping the faces
+  between cells after the cut is
   right only while the cut reaches the cells on both sides of a face alike. Where an Operator's
   face lies in the plane of such a face (a box face on a ring of a straight pipe, or through its
   path) it does not, so `GreyBooleanResult.SplitIntoPieces` joins the two cells into one piece
@@ -1259,6 +1261,22 @@ Booleans while the Edit Mode hook is live.
   clipped against it. A piece that no such face reaches lies whole inside or outside the
   Operator: one of its polygons is clipped to tell which, and the piece is dropped or kept
   without being split. `CsgCutter.SubtractFrom` gives the solid `CsgSolid.Subtract` gives.
+- **Operators in cells:** a Subject that is not curved (a box, a compound, a mesh, another
+  bake's solid) is cut by all its levels in one pass, `CsgCellSubtraction.Subtract`
+  (`GreyboxCsg.cs`), which gives the solid one `CsgSolid.Subtract` per level gives. Every
+  Operator is a list of closed cells (`CsgCell`): a pipe's own cells, one cell for any other
+  Operator. A Subject polygon keeps what lies outside every cell; an Operator's face keeps what
+  lies inside the Subject and outside the other Operators. A polygon is clipped only by the
+  cells whose bounds it reaches and whose solid crosses its plane, and a polygon that loses
+  nothing stays in one piece. No BSP is built over fragments, so the cost does not grow with
+  the number of levels. A cell takes nothing outside its own bounds, so a cell that folds
+  through itself (a bend tighter than the pipe's radius) only damages the result next to it.
+  Measured offline on a box minus 5 bent pipes (12k Operator polygons): 10.1 s and 230k
+  fragments before, 0.13 s and 10.7k fragments with cells.
+- **Remesh cost:** `GreyFaceOutline.WeldSeams` looks up nearby points in buckets instead of
+  comparing every point with every other, and `MeshFaces` clips a grid cell with Clipper only
+  when an outline edge runs through it; a cell no edge runs through is whole inside or outside
+  the face, which its centre tells.
 - **Flat faces of triangles:** a cap's disc is a fan of triangles, not quads. Its triangles are
   marked `CsgSourcePatch.flat` and grouped by surface (`GreyBooleanResult.EmitFlatFace`): a disc
   the cut did not reach keeps the pipe's own fan; a disc the cut reached is rebuilt as one planar
