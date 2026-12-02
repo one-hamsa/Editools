@@ -39,7 +39,7 @@ fi
 FAILED=0
 for A in "$ACTUAL"/*.txt; do
   N="$(basename "$A")"
-  if diff -q "$T/Expected/$N" "$A" > /dev/null 2>&1; then echo "same     $N"
-  else echo "DIFFERS  $N"; diff "$T/Expected/$N" "$A" | head -20; FAILED=1; fi
+  if diff -q --strip-trailing-cr "$T/Expected/$N" "$A" > /dev/null 2>&1; then echo "same     $N"
+  else echo "DIFFERS  $N"; diff --strip-trailing-cr "$T/Expected/$N" "$A" | head -20; FAILED=1; fi
 done
 exit $FAILED
