@@ -575,7 +575,7 @@ public partial class Greypipe
         float meanScale = (Mathf.Abs(scale.x) + Mathf.Abs(scale.y) + Mathf.Abs(scale.z)) / 3f;
         float worldGirth = Mathf.Max(0.001f, _baseGirth) * (girthSum / _vertices.Count) * meanScale;
 
-        float arcFraction = EffectiveArcDegrees / 360f;
+        float arcFraction = EffectiveArcSweepDegrees / 360f;
         float girthMultiplier = Mathf.Max(0.1f, _girthSubdivMultiplier) * GetManagerGirthMultiplier();
         int bySurface = Segments(2f * Mathf.PI * worldGirth * arcFraction, density * girthMultiplier);
         int byRoundness = Mathf.RoundToInt(RoundnessSides(worldGirth) * arcFraction * girthMultiplier);

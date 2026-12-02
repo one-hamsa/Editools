@@ -101,7 +101,8 @@ public static class GreyPipeTests
     class Scenario
     {
         public string name;
-        public float girth = 0.5f, shell, arc = 360f, length = 5f;
+        // 'arc' is the swept angle; the pipe covers arcStart to arcStart + arc.
+        public float girth = 0.5f, shell, arc = 360f, arcStart, length = 5f;
         public bool startCap, endCap, doubleSided;
         public Vector3[] path;          // local positions; null = straight along Z with 'length'
         public float[] girths;          // per-vertex girth multipliers
@@ -144,6 +145,11 @@ public static class GreyPipeTests
         yield return new Scenario { name = "M19 thick shell arc 240 start cap", shell = 0.3f, girth = 0.8f, arc = 240f, startCap = true };
         yield return new Scenario { name = "M20 shell arc 90 caps bend", shell = 0.08f, arc = 90f, startCap = true, endCap = true, path = Bend() };
         yield return new Scenario { name = "M21 shell arc 300 caps density 2 snake", shell = 0.1f, arc = 300f, density = 2f, startCap = true, endCap = true, path = Snake() };
+        yield return new Scenario { name = "M22 shell arc 90-270 caps", shell = 0.1f, arcStart = 90f, arc = 180f, startCap = true, endCap = true };
+        yield return new Scenario { name = "M23 arc 45-135 no shell caps", arcStart = 45f, arc = 90f, startCap = true, endCap = true };
+        yield return new Scenario { name = "M24 shell arc 200-360 end cap bend", shell = 0.08f, arcStart = 200f, arc = 160f, endCap = true, path = Bend() };
+        yield return new Scenario { name = "M25 shell arc 300-60 wraps caps", shell = 0.1f, arcStart = 300f, arc = 120f, startCap = true, endCap = true };
+        yield return new Scenario { name = "M26 arc 270-30 wraps no shell caps", arcStart = 270f, arc = 120f, startCap = true, endCap = true };
 
         // Booleans: pipe - box
         yield return new Scenario { name = "B01 solid capped cut through", startCap = true, endCap = true, ops = { through } };
@@ -159,6 +165,7 @@ public static class GreyPipeTests
         yield return new Scenario { name = "B11 shell scaled rotated", shell = 0.1f, scale = new Vector3(1.5f, 1f, 1.2f), euler = new Vector3(20f, 40f, 10f), ops = { new Op(new Vector3(0.5f, 0.1f, 0.2f), new Vector3(0.7f, 0.6f, 1.1f), new Vector3(10f, 25f, 5f)) } };
         yield return new Scenario { name = "B12 open no shell cut through", ops = { through } };
         yield return new Scenario { name = "B13 open arc 180 no shell window", arc = 180f, ops = { new Op(new Vector3(0f, 0.4f, 0f), new Vector3(0.5f, 0.6f, 1f)) } };
+        yield return new Scenario { name = "B13b arc 90-270 shell window", shell = 0.1f, arcStart = 90f, arc = 180f, ops = { new Op(new Vector3(0f, 0.45f, 0.3f), new Vector3(0.5f, 0.6f, 1f)) } };
         yield return new Scenario { name = "B14 big pipe window", girth = 3f, shell = 0.3f, length = 10f, ops = { new Op(new Vector3(3f, 0f, 0f), new Vector3(2f, 2f, 2f)) } };
         yield return new Scenario { name = "B15 shell caps lengthwise slice", shell = 0.12f, startCap = true, endCap = true, ops = { new Op(new Vector3(0f, 0.6f, 0f), new Vector3(2f, 1f, 6f)) } };
         yield return new Scenario { name = "B16 box flush with end", shell = 0.12f, ops = { new Op(new Vector3(0f, 0f, 3f), new Vector3(2f, 2f, 1f)) } };
@@ -417,7 +424,10 @@ public static class GreyPipeTests
         var pipe = go.GetComponent<Greypipe>();
         pipe.BaseGirth = scenario.girth;
         pipe.ShellWidth = scenario.shell;
-        pipe.ArcDegrees = scenario.arc;
+        pipe.ArcStartDegrees = scenario.arcStart;
+        // Past 360 the end wraps around, which is a slice across the 0/360 boundary.
+        float arcEnd = scenario.arcStart + scenario.arc;
+        pipe.ArcEndDegrees = arcEnd > 360f && scenario.arc < 360f ? arcEnd - 360f : arcEnd;
         pipe.StartCap = scenario.startCap;
         pipe.EndCap = scenario.endCap;
         pipe.DoubleSided = scenario.doubleSided;

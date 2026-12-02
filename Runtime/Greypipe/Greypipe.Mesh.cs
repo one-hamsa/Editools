@@ -46,7 +46,8 @@ public partial class Greypipe
         var samples = SampleSpline(density);
         FindCavity(samples, out int hollowFirst, out int hollowLast);
         int sides = ComputeCircleSegments(density);
-        float arc = EffectiveArcDegrees;
+        float arcStart = EffectiveArcStartDegrees;
+        float arcSweep = EffectiveArcSweepDegrees;
         var shape = new Shape
         {
             rings = new Ring[samples.Count],
@@ -54,12 +55,16 @@ public partial class Greypipe
             directions = new Vector2[sides + 1],
             hollowFirst = hollowFirst,
             hollowLast = hollowLast,
-            closedArc = arc >= 360f,
+            closedArc = arcSweep >= 360f,
         };
 
-        float angleStep = arc * Mathf.Deg2Rad / sides;
+        float startAngle = arcStart * Mathf.Deg2Rad;
+        float angleStep = arcSweep * Mathf.Deg2Rad / sides;
         for (int side = 0; side <= sides; side++)
-            shape.directions[side] = new Vector2(Mathf.Cos(side * angleStep), Mathf.Sin(side * angleStep));
+        {
+            float angle = startAngle + side * angleStep;
+            shape.directions[side] = new Vector2(Mathf.Cos(angle), Mathf.Sin(angle));
+        }
         // A closed tube ends exactly where it starts, so its seam has no gap.
         if (shape.closedArc) shape.directions[sides] = shape.directions[0];
 

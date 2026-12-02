@@ -630,6 +630,12 @@ Lengths are world lengths, so the object's scale counts.
   source's on a bend and would open gaps between the two meshes.
 - **Greypipe, along the path:** as a road, with one ring step per 15 degrees of turning at
   least, times the Length multiplier. The rings of a segment are evenly spaced by world distance.
+- **Greypipe, the covered arc:** `Arc Start Degrees` to `Arc End Degrees` (0 to 360; angles run
+  from the cross-section's local right toward its local up). 0 to 360 is a closed tube, anything
+  less is an open slice. The slice runs up from the start to the end and wraps through 360 when the
+  end is lower than the start (300 to 60 covers 120 degrees across the 0/360 boundary). Equal
+  angles give the thinnest slice (1 degree). Old pipes saved with a single `Arc Degrees` load as
+  start 0, end = that value.
 - **Greypipe, around:** Segments(world circumference over the covered arc, density x Girth
   multiplier) sides, from the mean girth over the vertices and the object's mean scale, and never
   fewer than the pipe needs to look round (`Greypipe.RoundnessSides`: 4 sides at girth 0.3, 8
@@ -642,7 +648,8 @@ it is a hollow tube, and its render mesh is a closed solid:
   path. Where the width reaches the ring's radius (a taper, a large value) the inner wall keeps a
   hole of 5% of that radius instead of closing;
 - the **end of the wall** at an open end: a flat ring of quads between the two walls;
-- with an **open arc** (Arc Degrees below 360), a flat face along each long edge of the arc,
+- with an **open arc** (Arc Start Degrees to Arc End Degrees covering less than 360), a flat face
+  along each long edge of the arc,
   between the two walls;
 - a **Start / End Cap** is a wall as thick as the shell: the outer disc at the end, and an inner
   disc where the cavity ends. A ring is added at that distance along the path, so a capped end of

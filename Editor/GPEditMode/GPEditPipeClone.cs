@@ -35,7 +35,8 @@ static partial class GPEdit
         clone.BaseGirth = source.BaseGirth;
         clone.LengthSubdivMultiplier = source.LengthSubdivMultiplier;
         clone.GirthSubdivMultiplier = source.GirthSubdivMultiplier;
-        clone.ArcDegrees = source.ArcDegrees;
+        clone.ArcStartDegrees = source.ArcStartDegrees;
+        clone.ArcEndDegrees = source.ArcEndDegrees;
         clone.StartCap = source.StartCap;
         clone.EndCap = source.EndCap;
         clone.DoubleSided = source.DoubleSided;

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Pool;
 using UnityEngine.Rendering;
+using UnityEngine.Serialization;
 
 public partial class Greypipe : GreyPrimitive
 {
@@ -49,11 +50,19 @@ public partial class Greypipe : GreyPrimitive
     const float k_MinArcDegrees = 1f;
 
     [SerializeField]
-    [Range(k_MinArcDegrees, 360f)]
-    [Tooltip("How much of the circular cross-section the pipe covers. 360 = a closed tube, " +
-             "180 = an open half-pipe. The arc starts on the cross-section's local right and " +
-             "sweeps toward its local up; rotate the object to aim the opening.")]
-    float _arcDegrees = 360f;
+    [Range(0f, 360f)]
+    [Tooltip("Angle in degrees where the covered slice of the cross-section begins. 0 = the cross-section's " +
+             "local right; angles increase toward its local up. The slice runs from this angle up to Arc End " +
+             "Degrees, wrapping through 360 when the end is lower than the start. Rotate the object to aim the opening.")]
+    float _arcStartDegrees;
+
+    [SerializeField]
+    [FormerlySerializedAs("_arcDegrees")]
+    [Range(0f, 360f)]
+    [Tooltip("Angle in degrees where the covered slice of the cross-section ends. Start 0 and End 360 = a " +
+             "closed tube; Start 0 and End 180 = an open half-pipe; Start 270 and End 90 = the half-pipe " +
+             "across the 0/360 boundary. The slice is never narrower than 1 degree.")]
+    float _arcEndDegrees = 360f;
 
     [SerializeField]
     [Tooltip("Close the first end (vertex 0) with a flat disc. With a Shell Width the cap is a wall of that thickness.")]
@@ -154,14 +163,34 @@ public partial class Greypipe : GreyPrimitive
         set { _girthSubdivMultiplier = value; }
     }
 
-    public float ArcDegrees
+    public float ArcStartDegrees
     {
-        get => _arcDegrees;
-        set { _arcDegrees = Mathf.Clamp(value, k_MinArcDegrees, 360f); }
+        get => _arcStartDegrees;
+        set { _arcStartDegrees = Mathf.Clamp(value, 0f, 360f); }
     }
 
-    /// <summary>Cross-section sweep actually used by the mesh, clamped to the usable range.</summary>
-    float EffectiveArcDegrees => Mathf.Clamp(_arcDegrees, k_MinArcDegrees, 360f);
+    public float ArcEndDegrees
+    {
+        get => _arcEndDegrees;
+        set { _arcEndDegrees = Mathf.Clamp(value, 0f, 360f); }
+    }
+
+    /// <summary>Start angle actually used by the mesh, clamped to the usable range.</summary>
+    float EffectiveArcStartDegrees => Mathf.Clamp(_arcStartDegrees, 0f, 360f);
+
+    /// <summary>
+    /// Angle the covered slice spans going up from the start to the end, through 360 when the end is
+    /// lower than the start. At least <see cref="k_MinArcDegrees"/>, so equal angles give the thinnest slice.
+    /// </summary>
+    float EffectiveArcSweepDegrees
+    {
+        get
+        {
+            float sweep = Mathf.Clamp(_arcEndDegrees, 0f, 360f) - EffectiveArcStartDegrees;
+            if (sweep < 0f) sweep += 360f;
+            return Mathf.Clamp(sweep, k_MinArcDegrees, 360f);
+        }
+    }
 
     public bool StartCap
     {
@@ -238,7 +267,8 @@ public partial class Greypipe : GreyPrimitive
     {
         _vertices = DefaultVertices();
         _baseGirth = 0.5f;
-        _arcDegrees = 360f;
+        _arcStartDegrees = 0f;
+        _arcEndDegrees = 360f;
         _startCap = false;
         _endCap = false;
         _doubleSided = false;
