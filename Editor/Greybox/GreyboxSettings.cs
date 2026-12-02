@@ -13,7 +13,7 @@ static class GreyboxSettings
     static void CreateGreybox(MenuCommand cmd)
     {
         var go = GreyPrimitiveSettings.PlacePrimitive<Greybox>("Greybox", Vector3.zero, Quaternion.identity,
-            cmd.context as GameObject != null ? (cmd.context as GameObject).transform : null);
+            GreyPrimitiveSettings.OutsideGroups(cmd.context as GameObject != null ? (cmd.context as GameObject).transform : null));
         go.transform.localScale = DefaultScale;
         SceneView.lastActiveSceneView?.MoveToView(go.transform);
     }
@@ -48,7 +48,7 @@ static class GreyboxCreationShortcut
         var sv = SceneView.lastActiveSceneView;
         Vector3 spawnPos = sv != null ? sv.pivot : Vector3.zero;
 
-        Transform selectedParent = Selection.activeTransform?.parent;
+        Transform selectedParent = GreyPrimitiveSettings.OutsideGroups(Selection.activeTransform?.parent);
         s_fitTargets = Selection.transforms;
 
         var go = GreyboxSettings.PlaceGreybox(spawnPos, Quaternion.identity, selectedParent);

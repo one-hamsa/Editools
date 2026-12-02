@@ -1,7 +1,9 @@
 {
     "name": "Editools",
     "rootNamespace": "",
-    "references": [],
+    "references": [
+        "Editools.GreyGeometry"
+    ],
     "includePlatforms": [],
     "excludePlatforms": [],
     "allowUnsafeCode": false,

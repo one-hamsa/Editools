@@ -1,0 +1,4 @@
+pipes=3 steps=30 sides=8 seed=3: operator polygons=1488, cells=720
+OLD <time>  polygons=   22140  volume=30843.879  area=7353.206
+NEW <time>  polygons=    1797  volume=31770.515  area=7407.879  (subject pieces 241)
+DIFF  dVolume=926.6 dArea=54.67

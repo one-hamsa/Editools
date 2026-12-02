@@ -14,7 +14,7 @@ static class GreypipeSettings
     [MenuItem("GameObject/3D Object/Greypipe", false, 11)]
     static void CreateGreypipe(MenuCommand cmd)
     {
-        var parent = cmd.context as GameObject != null ? (cmd.context as GameObject).transform : null;
+        var parent = GreyPrimitiveSettings.OutsideGroups(cmd.context as GameObject != null ? (cmd.context as GameObject).transform : null);
         var go = PlaceGreypipe(Vector3.zero, Quaternion.identity, parent);
         SceneView.lastActiveSceneView?.MoveToView(go.transform);
     }
@@ -50,7 +50,7 @@ static class GreypipeCreationShortcut
         var sv = SceneView.lastActiveSceneView;
         Vector3 spawnPos = sv != null ? sv.pivot : Vector3.zero;
 
-        Transform selectedParent = Selection.activeTransform?.parent;
+        Transform selectedParent = GreyPrimitiveSettings.OutsideGroups(Selection.activeTransform?.parent);
         var go = GreypipeSettings.PlaceGreypipe(spawnPos, Quaternion.identity, selectedParent);
         SnapToSurface.BeginSnap(go);
     }

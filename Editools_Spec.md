@@ -13,14 +13,18 @@ with screenshot capture, and a set of scene editing accelerators.
 
 ### Runtime
 - `Runtime/MaterialOverride/SceneMaterialOverride.cs` — centralized scene material swapping
-- `Runtime/Greybox/GreyPrimitive.cs` — abstract base for the Grey Primitive family (corner storage, procedural mesh baking/persistence)
+- `Runtime/Greybox/GreyPrimitive.cs` — abstract base for the Grey Primitive family: shared parameters, the cut list, the bake pipeline. Its editor-only parts are partial-class files beside it: `GreyPrimitive.EditSession.cs` (deferred persistence during a drag), `GreyPrimitive.BooleanInput.cs` (how a type hands its solid to a Boolean bake: `OwnSolidForm`, `GetBoxSolid`, `SolidParts`, `AddSolidPatches`), `GreyPrimitive.Persistence.cs` (where baked meshes live and how they are saved)
+- `Runtime/Greybox/GreyBooleanBake.cs` — editor bake of a Boolean, in three partial-class files: state and entry point, `GreyBooleanBake.Solid.cs` (solid construction), `GreyBooleanBake.Mesh.cs` (mesh output). It reads inputs only through the `GreyPrimitive` Boolean input members and names no primitive type
+- `Runtime/GreyGeometry/` — geometry core in its own assembly (`Editools.GreyGeometry`), which knows only engine math types: `CsgPolygon.cs` (planes, polygons), `CsgNode.cs` (BSP), `CsgSolid.cs`, `CsgCutter.cs`, `CsgCellSubtraction.cs` (cells), `CsgSourcePatch.cs`, `GreyFaceOutline.cs`, `GreyboxClipper.cs`, `GreySplineMath.cs`
 - `Runtime/Greybox/Greybox.cs` — deformable box primitive; stores 8 local-space corners, rebuilds procedural mesh on change
-- `Runtime/Greypipe/Greypipe.cs` — spline-based tube/pipe grey primitive
-- `Runtime/Greyroad/Greyroad.cs` — spline-based road grey primitive (with banking)
+- `Runtime/Greypipe/Greypipe.cs` — spline-based tube/pipe grey primitive: serialized fields, accessors and overrides. Partial-class files beside it: `Greypipe.Spline.cs`, `Greypipe.Links.cs` (branch anchors, shared splines), `Greypipe.Mesh.cs`, `Greypipe.BooleanSolid.cs`
+- `Runtime/Greyroad/Greyroad.cs` — spline-based road grey primitive (with banking): serialized fields, accessors and overrides. Partial-class files beside it: `Greyroad.Spline.cs`, `Greyroad.Links.cs` (gaps, ledges, branch anchors), `Greyroad.Mesh.cs`, `Greyroad.BooleanSolid.cs`
 - `Runtime/Greyquad/Greyquad.cs` — flat quad grey primitive (center pivot, +Y normal, no collider)
 - `Runtime/Greybox/GreySymmetryPlane.cs` — mirror plane for the grey primitives under it (settings, handle and generated-object references)
 - `Runtime/Greybox/GreySymmetryPlaneHandle.cs` — the object that positions the mirror plane; draws it in the Scene View with Gizmos on or off
-- `Runtime/Editools.asmdef` — runtime assembly, all platforms
+- `Runtime/Editools.asmdef` — runtime assembly, all platforms; references `Editools.GreyGeometry`
+- Grey primitive rules added 2026-12-02 (details in `GreyPrimitive_Refactor_Plan.md`, section 0): (1) after any rebuild of a primitive, the Booleans and compounds built from it are rebuilt once, inputs first (`GreyBooleanOrchestrator.FollowRebuild`; at once when the caller re-bakes itself, coalesced during a drag, else on the next editor update; bulk paths opt out with `OwnRebuilds`); (2) a primitive the user creates never lands inside a Boolean, a linked group or a road-and-ledges folder, but beside the outermost one (`GreyPrimitiveSettings.OutsideGroups`); (3) a deferred-persist scope left open with no control held closes itself (`GreyPrimitive.BeginDeferredPersist`); (4) a prefab created from baked scene objects gets its own embedded bake (`GreyPrefabCreationHook`); (5) a Greyquad cannot become a Boolean input (`GreyPrimitive.CanBeBooleanInput`); (6) `One Hamsa/Editools/Greybox/Log Grey Bakes` logs every bake (`GreyBakeLog`)
+- `Tests~/` — not imported by Unity. `Geometry/run.sh` (offline tests of the geometry core against stored output), `EditMode/` (scripts run in the editor through the Unity bridge: `GreyMeshReference.cs` compares what every loaded primitive rebuilds to between two versions of the code, `GreyPipeTests.cs` is the pipe battery), `CompileCheck/compile_check.py` (compiles the Editools assemblies outside Unity)
 
 ### Editor
 - `Editor/Overlay/EditoolsOverlay.cs` — toolbar overlay (buttons chosen in settings), screenshot capture, settings menu, Material Check
@@ -1226,7 +1230,7 @@ panel. Road with road, ledge with ledge and road with box all work, as do chains
 
 **Pipes in Booleans.** A Greypipe can be the Subject of a Boolean (the Operator field shows on
 Greypipes in the Inspector and the panel) and is cut by boxes, compounds and chains like a road.
-It goes through the road's path: both types report `GreyPrimitive.HasSolidPatches` and build their
+It goes through the road's path: both types report the solid form `GreyPrimitive.SolidForm.Patches` and build their
 solid in `AddSolidPatches`, and `GreyBooleanResult` reads only that (`AddCurvedPolygons`,
 `ComputeCurvedChainSolid`), so everything under "Roads and ledges in Booleans" holds for a pipe:
 only the ring steps near the Operator are cut, the rest joins untouched, chains are rebuilt from
@@ -1256,14 +1260,14 @@ Booleans while the Edit Mode hook is live.
   path) it does not, so `GreyBooleanResult.SplitIntoPieces` joins the two cells into one piece
   before the cut (`CsgSourcePatch.otherCell`).
 - **Operator prepared once:** all the pieces of one level are cut by the same Operator, so
-  `ComputeCurvedChainSolid` builds its BSP tree once (`CsgCutter`, `GreyboxCsg.cs`) and every
+  `ComputeCurvedChainSolid` builds its BSP tree once (`CsgCutter`, `CsgCutter.cs`) and every
   piece only reads it. Per piece, only the Operator's faces whose bounds meet the piece's are
   clipped against it. A piece that no such face reaches lies whole inside or outside the
   Operator: one of its polygons is clipped to tell which, and the piece is dropped or kept
   without being split. `CsgCutter.SubtractFrom` gives the solid `CsgSolid.Subtract` gives.
 - **Operators in cells:** a Subject that is not curved (a box, a compound, a mesh, another
   bake's solid) is cut by all its levels in one pass, `CsgCellSubtraction.Subtract`
-  (`GreyboxCsg.cs`), which gives the solid one `CsgSolid.Subtract` per level gives. Every
+  (`CsgCellSubtraction.cs`), which gives the solid one `CsgSolid.Subtract` per level gives. Every
   Operator is a list of closed cells (`CsgCell`): a pipe's own cells, one cell for any other
   Operator. A Subject polygon keeps what lies outside every cell; an Operator's face keeps what
   lies inside the Subject and outside the other Operators. A polygon is clipped only by the

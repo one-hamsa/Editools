@@ -1,0 +1,13 @@
+FAIL refit level 0: in=452 out=471 open=6 openLen=19.78 leakPolys=0 leakArea=0.0
+    open len=8.357 tag=22 a=(-77.473, 7.044, -2.760) b=(-72.405, 7.044, -9.405)
+    open len=6.537 tag=1035 a=(-72.523, 7.044, -9.345) b=(-76.442, 7.044, -4.113)
+    open len=2.365 tag=21 a=(-107.765, -0.598, 7.175) b=(-107.764, -2.963, 7.174)
+    open len=2.365 tag=21 a=(-107.764, -2.963, 7.174) b=(-107.765, -0.598, 7.175)
+FAIL refit level 1: in=454 out=559 open=14 openLen=68.42 leakPolys=0 leakArea=0.0
+    open len=35.935 tag=22 a=(-111.740, 20.974, -33.316) b=(-111.233, 20.796, 2.615)
+    open len=8.357 tag=201 a=(-77.473, 7.044, -2.760) b=(-72.405, 7.044, -9.405)
+    open len=7.603 tag=1012 a=(-111.596, 20.924, -23.148) b=(-112.547, 20.965, -30.691)
+    open len=6.537 tag=1035 a=(-72.523, 7.044, -9.345) b=(-76.442, 7.044, -4.113)
+    (input already open: 6, len 19.78)
+PASS keep level 0: in=525 out=439 open=0 openLen=0.00 leakPolys=0 leakArea=0.0
+PASS keep level 1: in=439 out=496 open=0 openLen=0.00 leakPolys=0 leakArea=0.0

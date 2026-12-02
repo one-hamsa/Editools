@@ -14,7 +14,7 @@ static class GreyroadSettings
     [MenuItem("GameObject/3D Object/Greyroad", false, 12)]
     static void CreateGreyroad(MenuCommand cmd)
     {
-        var parent = cmd.context as GameObject != null ? (cmd.context as GameObject).transform : null;
+        var parent = GreyPrimitiveSettings.OutsideGroups(cmd.context as GameObject != null ? (cmd.context as GameObject).transform : null);
         var go = PlaceGreyroad(Vector3.zero, Quaternion.identity, parent);
         SceneView.lastActiveSceneView?.MoveToView(go.transform);
     }
@@ -49,7 +49,7 @@ static class GreyroadCreationShortcut
         var sv = SceneView.lastActiveSceneView;
         Vector3 spawnPos = sv != null ? sv.pivot : Vector3.zero;
 
-        Transform selectedParent = Selection.activeTransform?.parent;
+        Transform selectedParent = GreyPrimitiveSettings.OutsideGroups(Selection.activeTransform?.parent);
         var go = GreyroadSettings.PlaceGreyroad(spawnPos, Quaternion.identity, selectedParent);
         SnapToSurface.BeginSnap(go);
     }

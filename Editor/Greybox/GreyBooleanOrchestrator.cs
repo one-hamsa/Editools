@@ -163,7 +163,11 @@ static class GreyBooleanOrchestrator
     static bool s_bakingScheduledCuts;
 
     [InitializeOnLoadMethod]
-    static void HookCutBakeScheduler() => GreyPrimitive.CutBakeScheduler = ScheduleCutBake;
+    static void HookCutBakeScheduler()
+    {
+        GreyPrimitive.CutBakeScheduler = ScheduleCutBake;
+        GreyPrimitive.Rebuilt += FollowRebuild;
+    }
 
     // A primitive cut in place re-cuts whenever it is rebuilt. During an edit its rebuilds are coalesced
     // like those of every other Boolean, so only the coalesced pass lets it bake.
@@ -174,6 +178,69 @@ static class GreyBooleanOrchestrator
         changed.Add(primitive);
         RebuildChangedCoalesced(changed);
         return true;
+    }
+
+    // ─── Following rebuilds ─────────────────────────────────────
+    // Whatever is built from a primitive (a Boolean, a compound) is rebuilt after every rebuild of that
+    // primitive, whoever started it. A caller that re-bakes them itself (ReBakeFrom, RebuildChanged,
+    // RebuildTree) keeps doing so at once; a rebuild nobody followed up is followed here on the next
+    // editor update, once per consumer, inputs first.
+
+    static readonly List<GreyPrimitive> s_followPending = new List<GreyPrimitive>(8);
+    static bool s_followScheduled;
+    // Above zero while RebuildChanged or RebuildTree rebuilds nodes itself, in order.
+    static int s_orderedPasses;
+
+    static void FollowRebuild(GreyPrimitive primitive)
+    {
+        // An ordered pass, and the closing pass of an edit, rebuild every consumer themselves.
+        if (s_orderedPasses > 0 || GreyPrimitive.IsFlushingDeferredPersist) return;
+        // A spline primitive is followed at once while Edit Mode is on (OnPrimitiveRebuilt).
+        if (RebakesOnRebuild(primitive)) return;
+        // Prefab assets are re-baked by the apply guard only; Play mode never re-cuts.
+        if (EditorUtility.IsPersistent(primitive) || EditorApplication.isPlayingOrWillChangePlaymode) return;
+
+        using var scope = ListPool<GreyPrimitive>.Get(out var consumers);
+        CollectConsumers(primitive, consumers);
+        if (consumers.Count == 0) return;
+        if (GreyPrimitive.IsPersistenceDeferred)
+        {
+            RebuildChangedCoalesced(consumers);
+            return;
+        }
+        foreach (var consumer in consumers)
+            if (!s_followPending.Contains(consumer)) s_followPending.Add(consumer);
+        if (s_followScheduled) return;
+        s_followScheduled = true;
+        EditorApplication.update += RebuildFollowers;
+    }
+
+    /// <summary>
+    /// Until the returned scope is disposed, rebuilds are not followed. For a caller that rebuilds a whole
+    /// set of primitives itself, the things built from them included (a density change, the split of
+    /// duplicated objects off their sources' meshes).
+    /// </summary>
+    internal static OwnedRebuilds OwnRebuilds()
+    {
+        s_orderedPasses++;
+        return default;
+    }
+
+    internal readonly struct OwnedRebuilds : System.IDisposable
+    {
+        public void Dispose() => s_orderedPasses--;
+    }
+
+    static void RebuildFollowers()
+    {
+        EditorApplication.update -= RebuildFollowers;
+        s_followScheduled = false;
+        if (s_followPending.Count == 0) return;
+        using var scope = ListPool<GreyPrimitive>.Get(out var changed);
+        changed.AddRange(s_followPending);
+        s_followPending.Clear();
+        RebuildChangedCoalesced(changed);
+        SceneView.RepaintAll();
     }
 
     public static void Sync(GreyPrimitive prim)
@@ -272,6 +339,8 @@ static class GreyBooleanOrchestrator
         string reason = null;
         if (op == null || GreyGeometry.Contains(subject, op) || GreyGeometry.Contains(op, subject))
             reason = "A Boolean cannot subtract itself or one of its own geometry inputs.";
+        else if (!subject.CanBeBooleanInput || !op.CanBeBooleanInput)
+            reason = "A Grey object without a volume (a Greyquad) cannot be cut or used as an Operator.";
         else if (subject.transform.IsChildOf(op.transform) || (!operatorMayBeChild && op.transform.IsChildOf(subject.transform)))
             reason = "Boolean inputs cannot contain one another in the hierarchy.";
         else if (subject.gameObject.scene != op.gameObject.scene || EditorUtility.IsPersistent(subject)
@@ -911,6 +980,19 @@ static class GreyBooleanOrchestrator
     // Rebuild each affected node once, after its inputs, even when multiple inputs moved together.
     internal static void RebuildChanged(List<GreyPrimitive> changed)
     {
+        s_orderedPasses++;
+        try
+        {
+            RebuildChangedNodes(changed);
+        }
+        finally
+        {
+            s_orderedPasses--;
+        }
+    }
+
+    static void RebuildChangedNodes(List<GreyPrimitive> changed)
+    {
         using var dirtyScope = HashSetPool<int>.Get(out var dirty);
         using var rootsScope = ListPool<GreyPrimitive>.Get(out var roots);
         using var pendingScope = ListPool<GreyPrimitive>.Get(out var pending);
@@ -937,7 +1019,15 @@ static class GreyBooleanOrchestrator
     {
         using var visitedScope = HashSetPool<int>.Get(out var visited);
         using var activeScope = HashSetPool<int>.Get(out var active);
-        if (!RebuildNode(root, visited, active)) return;
+        s_orderedPasses++;
+        try
+        {
+            if (!RebuildNode(root, visited, active)) return;
+        }
+        finally
+        {
+            s_orderedPasses--;
+        }
         visited.Clear();
         RefreshVisibility(root, false, visited);
     }
@@ -963,6 +1053,7 @@ static class GreyBooleanOrchestrator
             {
                 result.RebuildMesh();
                 ApplyResultMaterials(result);
+                s_followPending.Remove(result);
             }
         }
         else if (node is GreyboxCompound compound)
@@ -972,12 +1063,14 @@ static class GreyBooleanOrchestrator
             {
                 compound.RebuildMesh();
                 if (cutInPlace) ApplyResultMaterials(compound);
+                s_followPending.Remove(compound);
             }
         }
         else if (cutInPlace ? dirty == null || dirty.Contains(id) : dirty != null && dirty.Contains(id))
         {
             node.RebuildMesh();
             if (cutInPlace) ApplyResultMaterials(node);
+            s_followPending.Remove(node);
         }
         active.Remove(id);
         visited.Add(id);

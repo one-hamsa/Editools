@@ -667,26 +667,16 @@ static partial class GPEdit
             return;
         }
 
-        // Events outside the window arrive as Ignore with the real type in rawType.
-        EventType type = e.type == EventType.Ignore ? e.rawType : e.type;
-
-        // Edge drags also re-apply on Ctrl / Shift / Alt changes, like box edge drags, but not on every
-        // repeat of a held key.
-        bool mouseDrag = type == EventType.MouseDrag && e.button == s_ldButton;
-        if (mouseDrag || (s_ldDrag == LdDrag.Edge && (type == EventType.KeyDown || type == EventType.KeyUp)))
+        // Only edge drags re-apply on Ctrl / Shift / Alt changes, like box edge drags.
+        DragStep step = ClassifyDragEvent(e, s_ldButton, keysReapply: s_ldDrag == LdDrag.Edge);
+        if (step == DragStep.Apply)
         {
-            if (DragModifiersChanged(e) || mouseDrag)
-            {
-                ApplyLedgeDrag(e.mousePosition);
-                sv.Repaint();
-            }
-            e.Use();
-            return;
+            ApplyLedgeDrag(e.mousePosition);
+            sv.Repaint();
         }
-
-        if ((type == EventType.MouseUp && e.button == s_ldButton) || !Enabled)
+        else if (step == DragStep.Finish) FinishLedgeDrag();
+        if (step != DragStep.None)
         {
-            FinishLedgeDrag();
             e.Use();
             return;
         }
@@ -1223,6 +1213,18 @@ static partial class GPEdit
         Undo.RegisterCreatedObjectUndo(go, label);
         Undo.SetTransformParent(source.transform, go.transform, label);
         return go.transform;
+    }
+
+    /// <summary>
+    /// True when <paramref name="folder"/> is the folder of a road and its ledges (see the overload with a
+    /// source), with at least one ledge in it.
+    /// </summary>
+    internal static bool IsLedgeGroupFolder(Transform folder)
+    {
+        foreach (Transform child in folder)
+            if (child.TryGetComponent<Greyroad>(out var road) && road.IsLedge)
+                return IsLedgeGroupFolder(folder, road.LedgeSource);
+        return false;
     }
 
     /// <summary>

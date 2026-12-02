@@ -1,0 +1,2 @@
+pipes=5 steps=100 sides=12 seed=5: operator polygons=12120, cells=6000
+NEW <time>  polygons=   10691  volume=31726.504  area=7219.150  (subject pieces 495)

@@ -97,3 +97,8 @@ InitTestScene*.unity*
 
 # Auto-generated scenes by play mode tests
 /[Aa]ssets/[Ii]nit[Tt]est[Ss]cene*.unity*
+
+# Offline tests of the grey geometry core: the project files are sources, build output is not
+!/Tests~/**/*.csproj
+/Tests~/**/bin/
+/Tests~/**/obj/

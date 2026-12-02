@@ -1,0 +1,410 @@
+=== (synthetic)  result 'synthetic' tag 0  2 fragments  unit 0.0001  target 2000x2000
+    PASS  60 verts, 88 tris, thin(<5deg) 0
+=== Boolean Result_tag1010_20261028-160921-723.json  result 'Boolean Result' tag 1010  48 fragments  unit 0.00019886082458496092  target 17597.26x17042.94
+    editor said: Face outline area does not match its source polygons.
+    FAIL TryBuild: Face outline area does not match its source polygons.
+    fragment   0: 3 pts, area -0, duplicate consecutive pts 0  (zero area, skipped by outline)
+    fragment   1: 3 pts, area -0, duplicate consecutive pts 1  (zero area, skipped by outline)
+    fragment   2: 3 pts, area -0, duplicate consecutive pts 1  (zero area, skipped by outline)
+    fragment   3: 3 pts, area 5210, duplicate consecutive pts 0
+    fragment   4: 4 pts, area 57455, duplicate consecutive pts 0
+    fragment   5: 4 pts, area 27700, duplicate consecutive pts 0
+    fragment   6: 4 pts, area 38189, duplicate consecutive pts 0
+    fragment   7: 4 pts, area 137513, duplicate consecutive pts 0
+    fragment   8: 4 pts, area 376698, duplicate consecutive pts 0
+    fragment   9: 4 pts, area 57305, duplicate consecutive pts 0
+    fragment  10: 4 pts, area 149383, duplicate consecutive pts 0
+    fragment  11: 4 pts, area 29085, duplicate consecutive pts 0
+    fragment  12: 4 pts, area 38189, duplicate consecutive pts 0
+    fragment  13: 4 pts, area 457419, duplicate consecutive pts 0
+    fragment  14: 4 pts, area 125486, duplicate consecutive pts 0
+    fragment  15: 3 pts, area -0, duplicate consecutive pts 1  (zero area, skipped by outline)
+    fragment  16: 4 pts, area 24112, duplicate consecutive pts 0
+    fragment  17: 4 pts, area 8080, duplicate consecutive pts 0
+    fragment  18: 4 pts, area 41464, duplicate consecutive pts 0
+    fragment  19: 4 pts, area 86930128, duplicate consecutive pts 1
+    fragment  20: 4 pts, area 310502448, duplicate consecutive pts 0
+    fragment  21: 4 pts, area 243479598, duplicate consecutive pts 0
+    fragment  22: 3 pts, area 41281344, duplicate consecutive pts 0
+    fragment  23: 4 pts, area 5772, duplicate consecutive pts 1
+    fragment  24: 4 pts, area 1685023626, duplicate consecutive pts 0
+    fragment  25: 3 pts, area -0, duplicate consecutive pts 1  (zero area, skipped by outline)
+    fragment  26: 4 pts, area 48805038, duplicate consecutive pts 0
+    fragment  27: 4 pts, area 47027292, duplicate consecutive pts 0
+    fragment  28: 4 pts, area 6536589, duplicate consecutive pts 0
+    fragment  29: 3 pts, area 15812585, duplicate consecutive pts 0
+    fragment  30: 4 pts, area 2370141991, duplicate consecutive pts 0
+    fragment  31: 4 pts, area 26893, duplicate consecutive pts 1
+    fragment  32: 4 pts, area 2488323690, duplicate consecutive pts 0
+    fragment  33: 4 pts, area 533734171, duplicate consecutive pts 0
+    fragment  34: 4 pts, area 31464, duplicate consecutive pts 0
+    fragment  35: 4 pts, area 1705281291, duplicate consecutive pts 0
+    fragment  36: 4 pts, area 2955567854, duplicate consecutive pts 0
+    fragment  37: 4 pts, area 29716786, duplicate consecutive pts 0
+    fragment  38: 4 pts, area 32985848, duplicate consecutive pts 0
+    fragment  39: 4 pts, area 9961131, duplicate consecutive pts 0
+    fragment  40: 4 pts, area 81186504, duplicate consecutive pts 0
+    fragment  41: 3 pts, area 267408804, duplicate consecutive pts 0
+    fragment  42: 4 pts, area 635994, duplicate consecutive pts 0
+    fragment  43: 5 pts, area 992749903, duplicate consecutive pts 0
+    fragment  44: 3 pts, area 27646667, duplicate consecutive pts 0
+    fragment  45: 4 pts, area 357320449, duplicate consecutive pts 0
+    fragment  46: 4 pts, area 161768785, duplicate consecutive pts 0
+    fragment  47: 4 pts, area 767863185, duplicate consecutive pts 0
+    union of all 43 non-degenerate fragments: ok; StrictlySimple: ok
+    raw (unwelded) input area 15269329111, union area 14739447075, 1 outer contour(s) -> overlap 529882036
+    fragments 16 x 17 overlap by 39726 (0% of the smaller)
+    fragments 16 x 33 overlap by 1619 (0% of the smaller)
+    fragments 17 x 38 overlap by 1648 (0% of the smaller)
+    fragments 17 x 40 overlap by 9792 (0% of the smaller)
+    fragments 27 x 30 overlap by 529736285 (31.1% of the smaller)
+    fragments 31 x 36 overlap by 26898 (0% of the smaller)
+    fragments 38 x 41 overlap by 5619 (0% of the smaller)
+    fragments 40 x 41 overlap by 31875 (0% of the smaller)
+    fragments 41 x 42 overlap by 35167 (0% of the smaller)
+      16: (91944,66544) (90446,145995) (87208,140768) (87188,65931)
+      17: (94459,81075) (93800,151409) (90446,145995) (92118,57274)
+      33: (87208,140767) (90446,145995) (90240,156915) (87210,150519)
+      38: (105584,168998) (104695,168994) (93800,151409) (94559,70338) (105007,73021)
+      40: (87170,4) (93198,4) (91944,66544) (87188,65931)
+      27: (87210,150712) (87215,170409) (33401,170418) (33408,97627)
+      30: (33413,53933) (87210,150712) (87215,170409) (33408,97627)
+      31: (33413,42389) (87181,42380) (87208,140768) (33413,53933)
+      36: (33413,53933) (87208,140767) (87210,150712)
+      41: (93198,4) (95218,4) (94459,81075) (92118,57274)
+      42: (95218,4) (105584,4) (105584,73169) (94559,70338)
+    after WeldSeams (copy of the outline's, tolerance 8): union ok
+      welded path (3 pts, area -0): (10419,170429) (0,170429) (10419,170429)
+      welded path (4 pts, area -0): (33401,170429) (10419,170429) (10419,170429) (33401,170429)
+      welded path (4 pts, area 27700): (89985,170429) (87215,170429) (87215,170419) (89985,170419)
+      welded path (4 pts, area 38189): (93622,170429) (89985,170429) (89985,170419) (93622,170418)
+      welded path (4 pts, area 137513): (105576,170417) (105583,170429) (93622,170429) (93622,170418)
+      welded path (4 pts, area 269070): (33401,170429) (33401,170429) (87215,170419) (87215,170429)
+      welded path (4 pts, area -0): (10419,170429) (0,170429) (0,170429) (10419,170429)
+      welded path (4 pts, area 126401): (33401,170429) (10419,170429) (10419,170429) (33401,170418)
+      welded path (4 pts, area 29085): (89985,170419) (87215,170419) (87215,170409) (89985,170408)
+      welded path (4 pts, area 38189): (93622,170418) (89985,170419) (89985,170408) (93622,170408)
+      welded path (4 pts, area 565047): (87215,170419) (33401,170429) (33401,170418) (87215,170409)
+      welded path (5 pts, area 127290): (105569,170406) (105576,170417) (93622,170418) (93622,170408) (97791,170407)
+      welded path (4 pts, area -0): (87170,0) (93198,0) (93198,0) (87170,0)
+      welded path (4 pts, area -0): (93198,0) (95218,0) (95218,0) (93198,0)
+      welded path (4 pts, area -0): (95218,0) (105584,0) (105584,0) (95218,0)
+      welded path (4 pts, area 86930128): (0,0) (10376,0) (10380,16756) (0,0)
+      welded path (4 pts, area 310502448): (91944,66544) (90446,145995) (87208,140768) (87188,65931)
+      welded path (5 pts, area 243448605): (94459,81075) (93800,151409) (90446,145995) (91944,66544) (92118,57274)
+      welded path (3 pts, area 41281344): (33413,42389) (33412,53933) (26261,42390)
+      welded path (4 pts, area -0): (33413,42389) (33413,42389) (33412,53933) (33412,53933)
+      welded path (5 pts, area 1685123918): (0,0) (10380,16756) (10387,42394) (10419,170429) (0,170429)
+      welded path (5 pts, area 48805520): (90240,156915) (89985,170408) (87215,170409) (87210,150712) (87210,150519)
+      welded path (7 pts, area 47023577): (93715,160505) (93714,160575) (93636,168950) (93622,170408) (89985,170408) (90240,156915) (90294,154028)
+      welded path (5 pts, area 6536049): (97791,170407) (93622,170408) (93636,168950) (97412,168965) (98491,168969)
+      welded path (3 pts, area 15812585): (97412,168965) (93636,168950) (93714,160575)
+      welded path (6 pts, area 2370241069): (10387,42394) (33408,92333) (33408,93617) (33408,97627) (33401,170418) (10419,170429)
+      welded path (9 pts, area -0): (33409,90329) (33408,92333) (33408,93617) (33408,97627) (33401,170418) (33401,170418) (33408,97627) (33408,93617) (33408,92333)
+      welded path (4 pts, area 2488323690): (87210,150712) (87215,170409) (33401,170418) (33408,97627)
+      welded path (5 pts, area 533749363): (10387,42394) (26261,42390) (33412,53933) (33409,90329) (33408,92333)
+      welded path (7 pts, area -0): (33412,53933) (33412,53933) (33409,90329) (33408,92333) (33408,93617) (33408,92333) (33409,90329)
+      welded path (7 pts, area 1705250145): (33412,53933) (87210,150712) (87215,170409) (33408,97627) (33408,93617) (33408,92333) (33409,90329)
+      welded path (5 pts, area 2955643463): (33413,42389) (87181,42380) (87188,65931) (87208,140768) (33412,53933)
+      welded path (4 pts, area 29716786): (90446,145995) (93800,151409) (93715,160505) (90294,154028)
+      welded path (5 pts, area 32981709): (87208,140768) (90446,145995) (90294,154028) (90240,156915) (87210,150519)
+      welded path (4 pts, area 9961131): (104695,168994) (105569,170406) (97791,170407) (98491,168969)
+      welded path (6 pts, area 81183852): (93800,151409) (104695,168994) (98491,168969) (97412,168965) (93714,160575) (93715,160505)
+      welded path (4 pts, area 267387070): (33412,53933) (87208,140768) (87210,150519) (87210,150712)
+      welded path (4 pts, area 636439): (105584,168998) (105584,170405) (105569,170406) (104695,168994)
+      welded path (6 pts, area 992728761): (105584,168998) (104695,168994) (93800,151409) (94459,81075) (94559,70338) (105007,73021)
+      welded path (3 pts, area 27646667): (105584,73169) (105584,168998) (105007,73021)
+      welded path (6 pts, area 357337855): (87170,0) (93198,0) (92118,57274) (91944,66544) (87188,65931) (87181,42380)
+      welded path (5 pts, area 161756566): (93198,0) (95218,0) (94559,70338) (94459,81075) (92118,57274)
+      welded path (5 pts, area 767906860): (95218,0) (105584,0) (105584,73169) (105007,73021) (94559,70338)
+    minimal failing range: fragments [0..0]
+      0: (10419,170429) (0,170429) (10419,170429)
+=== Boolean Result_tag1039_20261028-160108-791.json  result 'Boolean Result' tag 1039  2 fragments  unit 0.00012668934631347655  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag1039_20261028-160111-311.json  result 'Boolean Result' tag 1039  2 fragments  unit 0.0001271783981323242  target 44396.63x40241.39
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160008-876.json  result 'Boolean Result' tag 201  4 fragments  unit 0.00019629049682617187  target 16981.63x16981.63
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160009-514.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160010-241.json  result 'Boolean Result' tag 201  4 fragments  unit 0.00019629049682617187  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160011-025.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160011-767.json  result 'Boolean Result' tag 201  4 fragments  unit 0.00019629049682617187  target 16981.63x16981.63
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160012-552.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160013-259.json  result 'Boolean Result' tag 201  4 fragments  unit 0.00019629049682617187  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160014-019.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160014-575.json  result 'Boolean Result' tag 201  4 fragments  unit 0.00019629049682617187  target 16981.63x16981.63
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160015-269.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160015-949.json  result 'Boolean Result' tag 201  4 fragments  unit 0.00019629049682617187  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160016-674.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160017-375.json  result 'Boolean Result' tag 201  4 fragments  unit 0.00019629049682617187  target 16981.63x16981.63
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160018-735.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160019-373.json  result 'Boolean Result' tag 201  4 fragments  unit 0.00019629049682617187  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160020-099.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160020-761.json  result 'Boolean Result' tag 201  4 fragments  unit 0.00019629049682617187  target 16981.63x16981.63
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160021-418.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160022-084.json  result 'Boolean Result' tag 201  4 fragments  unit 0.00019629049682617187  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160022-861.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160023-534.json  result 'Boolean Result' tag 201  4 fragments  unit 0.00019629049682617187  target 16981.63x16981.63
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160024-204.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160024-865.json  result 'Boolean Result' tag 201  4 fragments  unit 0.00019629049682617187  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160025-572.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160026-256.json  result 'Boolean Result' tag 201  4 fragments  unit 0.00019629049682617187  target 16981.63x16981.63
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160026-936.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160027-631.json  result 'Boolean Result' tag 201  4 fragments  unit 0.00019629049682617187  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160028-353.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160029-052.json  result 'Boolean Result' tag 201  4 fragments  unit 0.00019629049682617187  target 16981.63x16981.63
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160045-351.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160046-641.json  result 'Boolean Result' tag 201  4 fragments  unit 0.00019629049682617187  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160047-589.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160049-524.json  result 'Boolean Result' tag 201  4 fragments  unit 0.00019629049682617187  target 16981.63x16981.63
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160050-445.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160051-319.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160052-488.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160053-695.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160108-222.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160109-226.json  result 'Boolean Result' tag 201  4 fragments  unit 0.00019629049682617187  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160111-072.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160116-223.json  result 'Boolean Result' tag 201  4 fragments  unit 0.00019629049682617187  target 16981.63x16981.63
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160123-893.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160238-284.json  result 'Boolean Result' tag 201  5 fragments  unit 0.00019629049682617187  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160910-852.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160912-169.json  result 'Boolean Result' tag 201  4 fragments  unit 0.00019629049682617187  target 16981.63x16981.63
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160913-230.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160913-899.json  result 'Boolean Result' tag 201  4 fragments  unit 0.00019629049682617187  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160914-979.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160918-746.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160919-515.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160921-603.json  result 'Boolean Result' tag 201  5 fragments  unit 0.00019629049682617187  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-160933-556.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161220-789.json  result 'Boolean Result' tag 201  5 fragments  unit 0.00019629049682617187  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161221-655.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161222-736.json  result 'Boolean Result' tag 201  5 fragments  unit 0.00019629049682617187  target 16981.63x16981.63
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161513-131.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161514-118.json  result 'Boolean Result' tag 201  4 fragments  unit 0.00019629049682617187  target 16981.63x16981.63
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161515-886.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161531-649.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161532-564.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161533-462.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161534-675.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161535-636.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161536-658.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161537-723.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161541-672.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161542-532.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161627-432.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161628-991.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161630-327.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161633-481.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161651-411.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161656-936.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161657-866.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161732-929.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161946-585.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019156494140625  target 17400.54x17400.54
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161946-913.json  result 'Boolean Result' tag 201  2 fragments  unit 0.00019629051208496092  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161947-744.json  result 'Boolean Result' tag 201  3 fragments  unit 0.0001999669189453125  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161949-743.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161956-626.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-161958-223.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-162000-329.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-162001-644.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-162002-960.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-162004-305.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-162005-702.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-162006-981.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-162008-320.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-162009-609.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-162010-916.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-162012-211.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-162023-527.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 17493.19x17493.19
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag201_20261028-162442-736.json  result 'Boolean Result' tag 201  1 fragments  unit 0.00019055033874511719  target 0x0
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+=== Boolean Result_tag24_20261028-161514-311.json  result 'Boolean Result' tag 24  1 fragments  unit 0.00012785211944580077  target 25858.88x29576.54
+    editor said: Face outline union failed.
+    PASS  0 verts, 0 tris, thin(<5deg) 0
+1 case(s) failed

@@ -82,7 +82,9 @@ static class GreyboxSeamVisibility
             root.GetComponentsInChildren(true, rootPrimitives);
             created.AddRange(rootPrimitives);
         }
-        GreyPrimitive.SplitSharedSceneEmbeddedMeshes(created);
+        // Every created primitive that shared a mesh is rebuilt here, the Booleans among them included.
+        using (GreyBooleanOrchestrator.OwnRebuilds())
+            GreyPrimitive.SplitSharedSceneEmbeddedMeshes(created);
     }
 
     // A duplicated, pasted or restored pipe that shares a spline is not listed by the pipes it shares

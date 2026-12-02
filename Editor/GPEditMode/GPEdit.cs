@@ -114,20 +114,10 @@ static partial class GPEdit
             SceneView.duringSceneGui += OnSceneGUI;
             Selection.selectionChanged += CancelPrimitiveClick;
             Undo.undoRedoPerformed += CancelPrimitiveClick;
-            Undo.undoRedoPerformed += RebuildStaleSelectedGreyboxes;
             GreyBooleanOrchestrator.FollowSplineRebuilds(true);
             // Quick Transform's gizmos are drawn over Edit Mode's.
             QuickTransform.DrawOverEarlierHooks();
         }
-    }
-
-    // Undo restores the serialized corners / face flags but not the in-memory mesh. Only the
-    // selected boxes are checked, and only one whose mesh no longer matches its inputs is rebuilt.
-    static void RebuildStaleSelectedGreyboxes()
-    {
-        foreach (var go in Selection.gameObjects)
-            if (go.TryGetComponent<Greybox>(out var gb) && gb.MeshIsStale)
-                GreyPrimitiveEditor.RebuildPrimitiveAndDependents(gb);
     }
 
     /// <summary>Called by each GP overlay instance on destruction. Unhooks when the last one goes.</summary>
@@ -138,7 +128,6 @@ static partial class GPEdit
             SceneView.duringSceneGui -= OnSceneGUI;
             Selection.selectionChanged -= CancelPrimitiveClick;
             Undo.undoRedoPerformed -= CancelPrimitiveClick;
-            Undo.undoRedoPerformed -= RebuildStaleSelectedGreyboxes;
             GreyBooleanOrchestrator.FollowSplineRebuilds(false);
             CancelPrimitiveClick();
         }
@@ -160,6 +149,37 @@ static partial class GPEdit
         if (modifiers == s_dragModifiers) return false;
         s_dragModifiers = modifiers;
         return true;
+    }
+
+    /// <summary>What a drag in progress does with a Scene View event.</summary>
+    enum DragStep
+    {
+        /// <summary>Not an event of the drag.</summary>
+        None,
+        /// <summary>Re-apply the drag at the cursor: the mouse moved, or Ctrl / Shift / Alt changed.</summary>
+        Apply,
+        /// <summary>Use the event and change nothing: a key event that leaves Ctrl / Shift / Alt as they were.</summary>
+        Swallow,
+        /// <summary>End the drag: its button was released, or Edit Mode was turned off.</summary>
+        Finish,
+    }
+
+    /// <summary>
+    /// Sorts an event for a drag held with <paramref name="button"/>, for every element drag of Edit Mode.
+    /// Events outside the window arrive as Ignore with the real type in rawType; honoring it keeps the
+    /// drag updating off-window and lets the release register wherever it happens. With
+    /// <paramref name="keysReapply"/> a key event that changes Ctrl / Shift / Alt re-applies the drag and
+    /// any other key event is swallowed; without it key events are not the drag's.
+    /// </summary>
+    static DragStep ClassifyDragEvent(Event e, int button, bool keysReapply)
+    {
+        EventType type = e.type == EventType.Ignore ? e.rawType : e.type;
+        bool mouseDrag = type == EventType.MouseDrag && e.button == button;
+        bool key = type == EventType.KeyDown || type == EventType.KeyUp;
+        if (mouseDrag || (key && keysReapply))
+            return DragModifiersChanged(e) || mouseDrag ? DragStep.Apply : DragStep.Swallow;
+        if ((type == EventType.MouseUp && e.button == button) || !Enabled) return DragStep.Finish;
+        return DragStep.None;
     }
 
     // ─── Selection helpers ──────────────────────────────────────

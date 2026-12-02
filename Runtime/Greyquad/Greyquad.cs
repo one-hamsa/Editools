@@ -27,6 +27,11 @@ public class Greyquad : GreyPrimitive
         _uvTileScale = 1f;
     }
 
+#if UNITY_EDITOR
+    // A quad has no volume to cut or to cut with.
+    public override bool CanBeBooleanInput => false;
+#endif
+
     protected override void GenerateMesh(Mesh mesh)
     {
         float effective = ComputeEffectiveDensity();

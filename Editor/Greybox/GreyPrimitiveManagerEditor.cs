@@ -93,20 +93,9 @@ public class GreyPrimitiveManagerEditor : Editor
             _lastSignatures[i] = targets[i] is GreyPrimitiveManager mgr ? mgr.ComputeDensitySignature() : 0;
     }
 
-    void OnUndoRedo()
-    {
-        if (_lastSignatures == null || _lastSignatures.Length != targets.Length)
-            CaptureSignatures();
-
-        for (int i = 0; i < targets.Length; i++)
-        {
-            if (!(targets[i] is GreyPrimitiveManager mgr)) continue;
-            int sig = mgr.ComputeDensitySignature();
-            if (sig == _lastSignatures[i]) continue; // undo didn't touch this manager — descendants unaffected
-            _lastSignatures[i] = sig;
-            mgr.PushRebuildToChildren();
-        }
-    }
+    // GreyboxUndoRebuilder pushes the rebuild after an undo that changed a manager's density; this
+    // Inspector only takes the restored values as its baseline for the next edit.
+    void OnUndoRedo() => CaptureSignatures();
 
     public override void OnInspectorGUI()
     {
@@ -122,7 +111,7 @@ public class GreyPrimitiveManagerEditor : Editor
                 {
                     if (mgr.Primary) MakePrimary(mgr);
                     int signature = mgr.ComputeDensitySignature();
-                    if (_lastSignatures[i] != signature) mgr.PushRebuildToChildren();
+                    if (_lastSignatures[i] != signature) PushRebuildToChildren(mgr);
                     _lastSignatures[i] = signature;
                 }
         }
@@ -130,6 +119,14 @@ public class GreyPrimitiveManagerEditor : Editor
         EditorGUILayout.Space();
         if (GUILayout.Button(s_rebuildAllLabel))
             RebuildAllLoadedPrimitives(((GreyPrimitiveManager)target).gameObject);
+    }
+
+    /// <summary>Rebuilds every primitive under a manager after a density change, each once.</summary>
+    internal static void PushRebuildToChildren(GreyPrimitiveManager manager)
+    {
+        // The push rebuilds the Booleans and compounds under the manager along with their inputs.
+        using (GreyBooleanOrchestrator.OwnRebuilds())
+            manager.PushRebuildToChildren();
     }
 
     // RebuildChanged rebuilds each primitive once, inputs before the Boolean Results and compounds that use them.

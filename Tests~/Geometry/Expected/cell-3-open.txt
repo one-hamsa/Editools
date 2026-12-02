@@ -1,0 +1,3 @@
+pipes=3 steps=30 sides=8 seed=2: operator polygons=1488, cells=720
+NEW <time>  polygons=    1615  volume=31832.682  area=6877.418  (subject pieces 195)
+open edges (new): 0 len=0.000

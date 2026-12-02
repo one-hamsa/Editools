@@ -76,6 +76,28 @@ static class GreyPrimitiveSettings
         return go;
     }
 
+    /// <summary>
+    /// The parent for a primitive the user creates under <paramref name="parent"/>: that object, unless it
+    /// is, or lies inside, a linked group or a Boolean. Then it is the parent of the outermost such group,
+    /// so the new primitive lands beside the group and never inside it.
+    /// </summary>
+    internal static Transform OutsideGroups(Transform parent)
+    {
+        Transform outermost = null;
+        for (var ancestor = parent; ancestor != null; ancestor = ancestor.parent)
+            if (IsGroup(ancestor)) outermost = ancestor;
+        return outermost != null ? outermost.parent : parent;
+    }
+
+    // A Boolean (a Boolean Result, or a primitive cut by Operators), a linked group of boxes (its compound
+    // or its plain folder), or the folder of a road and its ledges.
+    static bool IsGroup(Transform candidate)
+    {
+        if (candidate.TryGetComponent<GreyPrimitive>(out var primitive))
+            return primitive is GreyBooleanResult || primitive is GreyboxCompound || primitive.HasBooleanCuts;
+        return GreyboxLinkHierarchy.IsLinkFolder(candidate) || GPEdit.IsLedgeGroupFolder(candidate);
+    }
+
     internal static Transform ResolveParent(Transform parent, Scene scene = default, Transform excludedRoot = null)
     {
         if (parent != null && parent.GetComponentInParent<GreyPrimitiveManager>(true) != null)

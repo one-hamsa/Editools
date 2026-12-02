@@ -163,6 +163,18 @@ static class GreyboxLinkHierarchy
         }
     }
 
+    /// <summary>True when <paramref name="folder"/> is a plain folder that holds one set of linked boxes and nothing else.</summary>
+    internal static bool IsLinkFolder(Transform folder)
+    {
+        if (!PlainFolder(folder)) return false;
+        var seed = folder.GetComponentInChildren<Greybox>(true);
+        // Legitimate filter: a folder without boxes is no link folder.
+        if (seed == null) return false;
+        using var scope = ListPool<Greybox>.Get(out var boxes);
+        Collect(seed, boxes);
+        return boxes.Count > 1 && ExclusiveParent(folder, boxes);
+    }
+
     static bool PlainFolder(Transform parent)
     {
         if (parent == null || PrefabUtility.IsPartOfAnyPrefab(parent.gameObject)) return false;

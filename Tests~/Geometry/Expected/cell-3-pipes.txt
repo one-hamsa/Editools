@@ -1,0 +1,4 @@
+pipes=3 steps=30 sides=8 seed=2: operator polygons=1488, cells=720
+OLD <time>  polygons=   16657  volume=31832.672  area=6877.418
+NEW <time>  polygons=    1615  volume=31832.682  area=6877.418  (subject pieces 195)
+MATCH dVolume=0.009085 dArea=4.768E-05

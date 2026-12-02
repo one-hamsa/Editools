@@ -583,20 +583,14 @@ static partial class GPEdit
     {
         if (s_sp == null || s_sp.Obj == null) { ResetSplineDrag(); return; }
 
-        // Events outside the window arrive as Ignore with the real type in rawType — honoring it
-        // keeps the drag updating off-window and lets the release register wherever it happens.
-        EventType type = e.type == EventType.Ignore ? e.rawType : e.type;
-
-        bool mouseDrag = type == EventType.MouseDrag && e.button == s_spButton;
-        // A key event re-applies the drag only when it changes Ctrl / Shift / Alt, not on every repeat of a held key.
-        if ((type == EventType.KeyDown || type == EventType.KeyUp) && !mouseDrag && !DragModifiersChanged(e))
+        DragStep step = ClassifyDragEvent(e, s_spButton, keysReapply: true);
+        if (step == DragStep.Swallow)
         {
             e.Use();
             return;
         }
-        if (mouseDrag || type == EventType.KeyDown || type == EventType.KeyUp)
+        if (step == DragStep.Apply)
         {
-            DragModifiersChanged(e);
             // Meshes are persisted once at the end of the drag; Booleans the spline feeds are re-cut in draft meanwhile.
             if (!s_spPersistDeferred && !GreyPrimitive.IsPersistenceDeferred)
             {
@@ -620,7 +614,7 @@ static partial class GPEdit
             return;
         }
 
-        if ((type == EventType.MouseUp && e.button == s_spButton) || !Enabled)
+        if (step == DragStep.Finish)
         {
             FinishSplineDrag();
             e.Use();

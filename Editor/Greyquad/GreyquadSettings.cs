@@ -13,7 +13,7 @@ static class GreyquadSettings
     static void CreateGreyquad(MenuCommand cmd)
     {
         var go = PlaceGreyquad(Vector3.zero, Quaternion.identity,
-            cmd.context as GameObject != null ? (cmd.context as GameObject).transform : null);
+            GreyPrimitiveSettings.OutsideGroups(cmd.context as GameObject != null ? (cmd.context as GameObject).transform : null));
         SceneView.lastActiveSceneView?.MoveToView(go.transform);
     }
 
@@ -39,7 +39,7 @@ static class GreyquadCreationShortcut
         var sv = SceneView.lastActiveSceneView;
         Vector3 spawnPos = sv != null ? sv.pivot : Vector3.zero;
 
-        Transform selectedParent = Selection.activeTransform?.parent;
+        Transform selectedParent = GreyPrimitiveSettings.OutsideGroups(Selection.activeTransform?.parent);
         var go = GreyquadSettings.PlaceGreyquad(spawnPos, Quaternion.identity, selectedParent);
         SnapToSurface.BeginSnap(go);
     }

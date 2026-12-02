@@ -147,6 +147,17 @@ public class Greybox : GreyPrimitive
 
     protected override bool AlwaysBakesColliderMesh => true; // bakes a low-poly collider twin
 
+#if UNITY_EDITOR
+    internal override SolidForm OwnSolidForm => SolidForm.Box;
+
+    internal override void GetBoxSolid(out Vector3[] corners, out bool[] visibleFaces, out float uvTileScale)
+    {
+        corners = _corners;
+        visibleFaces = VisibleFaces;
+        uvTileScale = _uvTileScale;
+    }
+#endif
+
     // Both relative to the corner bounds diagonal.
     // How far a corner of another face may sit in front of a face's plane.
     const float k_ConvexTolerance = 1e-4f;

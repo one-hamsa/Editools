@@ -13,6 +13,19 @@ using UnityEngine.Pool;
 /// bake and shows the prefab's.
 /// Net effect: applying a local bake means "re-bake the prefab with the applied parameters".
 /// </summary>
+/// <summary>Tells <see cref="GreyPrimitiveApplyGuard"/> about every prefab asset the editor creates.</summary>
+sealed class GreyPrefabCreationHook : AssetModificationProcessor
+{
+    const string k_PrefabMetaSuffix = ".prefab.meta";
+
+    // Unity reports a new asset by the path of its .meta file.
+    static void OnWillCreateAsset(string assetName)
+    {
+        if (!assetName.EndsWith(k_PrefabMetaSuffix, System.StringComparison.OrdinalIgnoreCase)) return;
+        GreyPrimitiveApplyGuard.NotePrefabCreated(assetName.Substring(0, assetName.Length - ".meta".Length));
+    }
+}
+
 [InitializeOnLoad]
 static class GreyPrimitiveApplyGuard
 {
@@ -84,6 +97,64 @@ static class GreyPrimitiveApplyGuard
     {
         using var rebakedScope = HashSetPool<GreyPrimitive>.Get(out var rebaked);
         RebakeInvalidSources(rebaked);
+    }
+
+    // Paths of prefab assets the editor is creating, and the editor updates each has been waited for.
+    static readonly List<string> s_createdPaths = new List<string>(2);
+    static int s_createdWaits;
+    // A prefab that has not been imported after this many editor updates was never written.
+    const int k_MaxCreatedWaits = 600;
+
+    /// <summary>
+    /// Call when a prefab asset is being created at <paramref name="path"/>. A prefab made from baked scene
+    /// objects references their scene-embedded meshes, which the file cannot hold, so its primitives have no
+    /// bake. Once the asset is imported they are baked on it, and its instances then drop their local bakes.
+    /// </summary>
+    internal static void NotePrefabCreated(string path)
+    {
+        if (s_createdPaths.Contains(path)) return;
+        if (s_createdPaths.Count == 0)
+        {
+            s_createdWaits = 0;
+            EditorApplication.update += RebakeCreatedPrefabs;
+        }
+        s_createdPaths.Add(path);
+    }
+
+    static void RebakeCreatedPrefabs()
+    {
+        // The asset is written only once the editor has finished importing it.
+        if (EditorApplication.isCompiling || EditorApplication.isUpdating) return;
+
+        using var rootsScope = HashSetPool<GameObject>.Get(out var assetRoots);
+        for (int i = s_createdPaths.Count - 1; i >= 0; i--)
+        {
+            var assetRoot = AssetDatabase.LoadAssetAtPath<GameObject>(s_createdPaths[i]);
+            // Legitimate filter: the import has not produced the prefab yet.
+            if (assetRoot == null) continue;
+            s_createdPaths.RemoveAt(i);
+            foreach (var prim in assetRoot.GetComponentsInChildren<GreyPrimitive>(includeInactive: true))
+            {
+                if (prim.PrefabAssetBakeIsValid()) continue;
+                s_invalidSources.Add(prim);
+                assetRoots.Add(assetRoot);
+            }
+        }
+        if (s_createdPaths.Count == 0 || ++s_createdWaits > k_MaxCreatedWaits)
+        {
+            s_createdPaths.Clear();
+            EditorApplication.update -= RebakeCreatedPrefabs;
+        }
+        if (assetRoots.Count == 0) return;
+
+        using var rebakedScope = HashSetPool<GreyPrimitive>.Get(out var rebaked);
+        RebakeInvalidSources(rebaked);
+        if (rebaked.Count == 0) return;
+        foreach (var assetRoot in assetRoots)
+            foreach (var instance in PrefabUtility.FindAllInstancesOfPrefab(assetRoot))
+                foreach (var prim in instance.GetComponentsInChildren<GreyPrimitive>(includeInactive: true))
+                    if (rebaked.Contains(PrefabUtility.GetCorrespondingObjectFromSource(prim)))
+                        prim.RevertLocalBakeIfUnmodified();
     }
 
     static void DropUnhandledSources()

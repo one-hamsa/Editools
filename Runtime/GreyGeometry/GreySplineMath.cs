@@ -31,10 +31,18 @@ internal static class GreySplineMath
         length = Mathf.Clamp(numerator / denominator, 0f, maxLength);
     }
 
-    static Vector3 Bezier(Vector3 a, Vector3 b, Vector3 c, Vector3 d, float t)
+    /// <summary>Point of the cubic Bezier with control points a, b, c, d at t.</summary>
+    public static Vector3 Bezier(Vector3 a, Vector3 b, Vector3 c, Vector3 d, float t)
     {
         float s = 1f - t;
         return s * s * s * a + 3f * s * s * t * b + 3f * s * t * t * c + t * t * t * d;
+    }
+
+    /// <summary>Derivative of <see cref="Bezier"/> with respect to t (not normalized).</summary>
+    public static Vector3 BezierTangent(Vector3 a, Vector3 b, Vector3 c, Vector3 d, float t)
+    {
+        float s = 1f - t;
+        return 3f * s * s * (b - a) + 6f * s * t * (c - b) + 3f * t * t * (d - c);
     }
 
     public static void AdaptiveHandle(Vector3 before, Vector3 point, Vector3 after,

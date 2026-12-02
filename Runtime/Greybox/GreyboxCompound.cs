@@ -15,6 +15,10 @@ public class GreyboxCompound : GreyPrimitive
 
 #if UNITY_EDITOR
     protected override void CollectGeometryInputs(List<GreyPrimitive> inputs) => inputs.AddRange(_parts);
+
+    internal override SolidForm OwnSolidForm => SolidForm.Parts;
+
+    internal override List<GreyPrimitive> SolidParts => _parts;
 #endif
 
     protected override void GenerateMesh(Mesh mesh)

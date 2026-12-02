@@ -132,7 +132,7 @@ static class GreyboxUndoRebuilder
             GreyPrimitiveEditor.RebuildPrimitiveAndDependents(prim);
 
         foreach (var mgr in s_changedManagers)
-            if (mgr != null) mgr.PushRebuildToChildren();
+            if (mgr != null) GreyPrimitiveManagerEditor.PushRebuildToChildren(mgr);
 
         s_changedPrims.Clear();
         s_scaledRoots.Clear();

@@ -366,26 +366,15 @@ static partial class GPEdit
     {
         if (s_gbTarget == null) { ResetGreyboxDrag(); return; }
 
-        // Events outside the window arrive as Ignore with the real type in rawType — honoring it
-        // keeps the drag updating off-window and lets the release register wherever it happens.
-        EventType type = e.type == EventType.Ignore ? e.rawType : e.type;
-
-        bool mouseDrag = type == EventType.MouseDrag && e.button == s_gbButton;
-        if (mouseDrag || type == EventType.KeyDown || type == EventType.KeyUp)
+        DragStep step = ClassifyDragEvent(e, s_gbButton, keysReapply: true);
+        if (step == DragStep.Apply)
         {
-            // A key event re-applies the drag only when it changes Ctrl / Shift / Alt, not on every repeat of a held key.
-            if (DragModifiersChanged(e) || mouseDrag)
-            {
-                ApplyGreyboxDrag(e.mousePosition);
-                sv.Repaint();
-            }
-            e.Use();
-            return;
+            ApplyGreyboxDrag(e.mousePosition);
+            sv.Repaint();
         }
-
-        if ((type == EventType.MouseUp && e.button == s_gbButton) || !Enabled)
+        else if (step == DragStep.Finish) FinishGreyboxDrag();
+        if (step != DragStep.None)
         {
-            FinishGreyboxDrag();
             e.Use();
             return;
         }
