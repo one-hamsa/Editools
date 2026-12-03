@@ -199,7 +199,7 @@ static partial class GPEdit
 
     // Click actions commit on release; drag actions own their input separately.
 
-    enum ClickAction { SplitEdge, ToggleFace, InsertVertex, DeleteVertex, ResetHandle, ResetBanking, SplitLedge, ToggleLedgeFace }
+    enum ClickAction { SplitEdge, ToggleFace, InsertVertex, DeleteVertex, ResetHandle, ResetBanking, ResetWidth, SplitLedge, ToggleLedgeFace }
 
     struct PrimitiveClick
     {

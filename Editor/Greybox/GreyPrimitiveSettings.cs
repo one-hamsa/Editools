@@ -95,7 +95,35 @@ static class GreyPrimitiveSettings
     {
         if (candidate.TryGetComponent<GreyPrimitive>(out var primitive))
             return primitive is GreyBooleanResult || primitive is GreyboxCompound || primitive.HasBooleanCuts;
-        return GreyboxLinkHierarchy.IsLinkFolder(candidate) || GPEdit.IsLedgeGroupFolder(candidate);
+        return GreyboxLinkHierarchy.IsLinkFolder(candidate) || GPEdit.IsLedgeGroupFolder(candidate)
+            || HoldsLedgeAndSource(candidate);
+    }
+
+    // A plain folder that holds a ledge and its source road, each directly or inside a Boolean Result.
+    // Unlike GPEdit.IsLedgeGroupFolder, other children (such as a linked group of boxes) are allowed.
+    static bool HoldsLedgeAndSource(Transform folder)
+    {
+        if (!GreyboxLinkHierarchy.PlainFolder(folder)) return false;
+        foreach (Transform child in folder)
+        {
+            if (IsLedgeWithSourceIn(child, folder)) return true;
+            if (!child.TryGetComponent<GreyBooleanResult>(out _)) continue;
+            foreach (Transform input in child)
+                if (IsLedgeWithSourceIn(input, folder)) return true;
+        }
+        return false;
+    }
+
+    static bool IsLedgeWithSourceIn(Transform member, Transform folder)
+        => member.TryGetComponent<Greyroad>(out var road) && road.IsLedge && IsFolderMember(road.LedgeSource.transform, folder);
+
+    // Directly in the folder, or inside a Boolean Result that is.
+    static bool IsFolderMember(Transform member, Transform folder)
+    {
+        var parent = member.parent;
+        if (parent == folder) return true;
+        // Legitimate filter: a scene-root source is in no folder.
+        return parent != null && parent.parent == folder && parent.TryGetComponent<GreyBooleanResult>(out _);
     }
 
     internal static Transform ResolveParent(Transform parent, Scene scene = default, Transform excludedRoot = null)

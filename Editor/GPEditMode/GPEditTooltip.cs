@@ -47,6 +47,8 @@ static partial class GPEdit
         ("LMB on gap handle", "slide that end of the gap along the road"),
         ("RMB", "drag endpoint to extend / drag inner vertex to chamfer / click spline to insert / drag spline to branch a road"),
         ("RMB on edge", "drag along the edge to create a ledge"),
+        ("Ctrl + LMB drag on banking handle", "change the road width at that vertex"),
+        ("Ctrl + MMB on banking handle", "reset the width at that vertex"),
         ("LMB on branch start", "slide it along the source road / Ctrl = toward its edges"),
         ("Alt while dragging", "symmetrical: mirrored vertex follows"),
     };

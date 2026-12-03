@@ -8,7 +8,7 @@ using UnityEngine.Pool;
 /// Alt pressed during a drag mirrors it onto the vertex at the mirrored index.</summary>
 static partial class GPEdit
 {
-    enum SpDrag { None, VertexMove, Bezier, Banking, Extend, Branch, AnchorSlide, Chamfer }
+    enum SpDrag { None, VertexMove, Bezier, Banking, Width, Extend, Branch, AnchorSlide, Chamfer }
 
     static GPSpline s_sp;
     static SpDrag   s_spDrag;
@@ -28,6 +28,11 @@ static partial class GPEdit
     static Vector3  s_spBankingTangent;
     static Vector3  s_spBankingPoint;
 
+    // Width (Ctrl + LMB drag on a road banking handle)
+    static float    s_spWidthStartMultiplier;
+    static float    s_spWidthStartHalf;   // world distance from the vertex to the dragged handle at drag start
+    static Vector3  s_spWidthOutward;     // world unit direction from the vertex to the dragged handle
+
     static int      s_spExtendEdge;
     static Vector3[] s_spReshape;
     static bool     s_spDoReshape;
@@ -39,6 +44,8 @@ static partial class GPEdit
     static Vector3  s_spMirrorStartHandleDirLocal;
     static float    s_spMirrorStartHandleLength;
     static float    s_spMirrorStartBankingAngle;
+    static float    s_spMirrorStartWidth;
+    static float    s_spMirrorStartHalfWidth;
     static bool     s_spMirrorApplied;    // the last event wrote mirrored values to s_spMirrorVertex
     static bool     s_spMirrorExtended;   // a symmetric extend holds a vertex at the other end
 
@@ -58,6 +65,8 @@ static partial class GPEdit
         public Vector3 startLocalPos;  // vertex move
         public Vector3 startEndpoint;  // Bezier: world position of the handle on the lead's side
         public float startBanking;
+        public float startWidth;
+        public float startHalfWidth;   // world distance from the vertex to its banking handle
         public CoordinateFollower follower;
     }
 
@@ -244,7 +253,10 @@ static partial class GPEdit
             switch (e.button)
             {
                 case 0: BeginSubPress(e, (GreyPrimitive)sp.Obj, SubKind.SplineBanking, bank, bankSide); return;
-                case 2: BeginPrimitiveClick(sv, e, (GreyPrimitive)sp.Obj, ClickAction.ResetBanking, bank, vertexCount: sp.Count); return;
+                case 2:
+                    BeginPrimitiveClick(sv, e, (GreyPrimitive)sp.Obj, e.control ? ClickAction.ResetWidth : ClickAction.ResetBanking,
+                        bank, vertexCount: sp.Count);
+                    return;
                 default: return;
             }
         }
@@ -309,6 +321,10 @@ static partial class GPEdit
                 if (!sp.HasBanking) return false;
                 ApplySplineClickAction(sp, SubKind.SplineBanking, click.element, ResetSplineBanking);
                 break;
+            case ClickAction.ResetWidth:
+                if (!sp.HasBanking) return false;
+                ApplySplineClickAction(sp, SubKind.SplineBanking, click.element, ResetSplineWidth);
+                break;
             default: return false;
         }
         return true;
@@ -356,6 +372,28 @@ static partial class GPEdit
         CaptureSplineFollowers(sp, SubKind.SplineBanking, vertex, "Bank Vertex");
     }
 
+    /// <summary>Ctrl + LMB drag on a road banking handle: moves the road edge at the vertex in or out, keeping the spline as the centre line.</summary>
+    static void StartSplineWidth(GPSpline sp, int vertex, int side, Vector2 mousePos)
+    {
+        BeginSplineUndo(sp, "Road Width");
+        s_spDrag = SpDrag.Width;
+        s_spVertex = vertex;
+        s_spSide = side;
+        s_spWidthStartMultiplier = sp.GetWidthMultiplier(vertex);
+        CaptureSplineMirror(sp, vertex);
+        s_spBezierStartEndpoint = sp.GetBankingHandleWorld(vertex, side);
+        Vector3 outward = s_spBezierStartEndpoint - sp.GetWorldVertexPos(vertex);
+        s_spWidthStartHalf = outward.magnitude;
+        s_spWidthOutward = outward.normalized;
+        var coordinates = new EditCoordinates { a = s_spWidthOutward, alternateA = s_spWidthOutward };
+        s_spCoordinates.Begin(s_spBezierStartEndpoint, mousePos, coordinates, coordinates);
+        CaptureSplineFollowers(sp, SubKind.SplineBanking, vertex, "Road Width");
+    }
+
+    /// <summary>World distance from a vertex to its banking handles: the road's half width there.</summary>
+    static float SplineHalfWidthWorld(GPSpline sp, int vertex)
+        => Vector3.Distance(sp.GetBankingHandleWorld(vertex, +1), sp.GetWorldVertexPos(vertex));
+
     /// <summary>
     /// When the lead vertex (or handle) is selected, gathers every other selected one of that kind
     /// to move with it. Call after s_spCoordinates.Begin, with s_spSide set for handle drags.
@@ -383,6 +421,8 @@ static partial class GPEdit
                 startLocalPos = sp.GetLocalVertexPos(element.index),
                 startEndpoint = sp.GetHandleWorldPosition(element.index, s_spSide),
                 startBanking = sp.GetBankingAngle(element.index),
+                startWidth = sp.GetWidthMultiplier(element.index),
+                startHalfWidth = sp.HasBanking ? SplineHalfWidthWorld(sp, element.index) : 0f,
             };
             entry.follower.Begin(kind == SubKind.SplineBanking
                 ? BankingCoordinates(sp, element.index, true) : SplineCoordinates(sp, element.index, true), ref s_spCoordinates);
@@ -439,6 +479,8 @@ static partial class GPEdit
         s_spMirrorStartHandleDirLocal = sp.Transform.InverseTransformDirection(sp.GetHandleDirWorld(mirror));
         s_spMirrorStartHandleLength = sp.GetHandleLength(mirror);
         s_spMirrorStartBankingAngle = sp.GetBankingAngle(mirror);
+        s_spMirrorStartWidth = sp.GetWidthMultiplier(mirror);
+        s_spMirrorStartHalfWidth = sp.HasBanking ? SplineHalfWidthWorld(sp, mirror) : 0f;
     }
 
     /// <summary>
@@ -577,6 +619,18 @@ static partial class GPEdit
         Undo.CollapseUndoOperations(g);
     }
 
+    static void ResetSplineWidth(GPSpline sp, int vertex)
+    {
+        Undo.IncrementCurrentGroup();
+        int g = Undo.GetCurrentGroup();
+        Undo.RegisterCompleteObjectUndo(sp.Obj, "Reset Width");
+        sp.ResetWidth(vertex);
+        sp.Rebuild();
+        EditorUtility.SetDirty(sp.Obj);
+        Undo.SetCurrentGroupName("Reset Width");
+        Undo.CollapseUndoOperations(g);
+    }
+
     // ─── Drag ───────────────────────────────────────────────────
 
     static void HandleSplineDrag(Event e, SceneView sv, GPSpline sp)
@@ -626,7 +680,7 @@ static partial class GPEdit
             DrawSpline(s_sp, s_spDrag == SpDrag.VertexMove || s_spDrag == SpDrag.Extend || s_spDrag == SpDrag.Branch
                     || s_spDrag == SpDrag.AnchorSlide || s_spDrag == SpDrag.Chamfer ? s_spVertex : -1,
                 s_spDrag == SpDrag.Bezier ? s_spVertex : -1, s_spSide,
-                s_spDrag == SpDrag.Banking ? s_spVertex : -1, s_spSide, false, default);
+                s_spDrag == SpDrag.Banking || s_spDrag == SpDrag.Width ? s_spVertex : -1, s_spSide, false, default);
             DrawSplineSymmetryHighlight();
         }
     }
@@ -638,7 +692,8 @@ static partial class GPEdit
             case SpDrag.VertexMove: ApplySplineVertexMove(mousePos); break;
             case SpDrag.Bezier:     ApplySplineBezier(mousePos);     break;
             case SpDrag.Banking:    ApplySplineBanking(mousePos);    break;
-            case SpDrag.Extend:     ApplySplineExtend(mousePos);     break;
+            case SpDrag.Width:      ApplySplineWidth(mousePos);      break;
+            case SpDrag.Extend:    ApplySplineExtend(mousePos);     break;
             case SpDrag.Branch:     ApplySplineBranch(mousePos);     break;
             case SpDrag.AnchorSlide:
                 if (s_sp.Obj is Greypipe) ApplyPipeAnchorSlide(mousePos);
@@ -730,6 +785,23 @@ static partial class GPEdit
             s_sp.SetBankingAngle(s_spMirrorVertex,
                 s_spMirrorStartBankingAngle + (s_spCoordinates.symmetric ? angle * Mathf.Deg2Rad : 0f));
     }
+
+    static void ApplySplineWidth(Vector2 mousePos)
+    {
+        // World distance the dragged handle moved away from the spline; every other vertex's edge moves by the same distance.
+        float outward = Vector3.Dot(s_spCoordinates.Update(mousePos), s_spWidthOutward);
+        s_sp.SetWidthMultiplier(s_spVertex, ScaledWidthMultiplier(s_spWidthStartMultiplier, s_spWidthStartHalf, outward));
+        foreach (var entry in s_spFollowers)
+            entry.sp.SetWidthMultiplier(entry.vertex, ScaledWidthMultiplier(entry.startWidth, entry.startHalfWidth, outward));
+        if (SplineMirrorNeedsWrite())
+            s_sp.SetWidthMultiplier(s_spMirrorVertex, s_spCoordinates.symmetric
+                ? ScaledWidthMultiplier(s_spMirrorStartWidth, s_spMirrorStartHalfWidth, outward)
+                : s_spMirrorStartWidth);
+    }
+
+    /// <summary>Width multiplier that moves an edge <paramref name="startHalf"/> (world) from the spline by <paramref name="outward"/>.</summary>
+    static float ScaledWidthMultiplier(float startMultiplier, float startHalf, float outward)
+        => startHalf > 1e-5f ? startMultiplier * (startHalf + outward) / startHalf : startMultiplier;
 
     static void ApplySplineExtend(Vector2 mousePos)
     {
@@ -1075,9 +1147,18 @@ static partial class GPEdit
                 : hoverBezier >= 0 ? sp.GetHandleWorldPosition(hovered, hoverBezierSide)
                 : sp.GetBankingHandleWorld(hovered, hoverBankSide);
             bool local = Tools.pivotRotation == PivotRotation.Local;
-            if (s_spDrag != SpDrag.None && s_sp != null && s_sp.Obj == sp.Obj)
+            bool bankingHandle = hoverVertex < 0 && hoverBezier < 0;
+            if (s_spDrag == SpDrag.Width && s_sp != null && s_sp.Obj == sp.Obj)
+                DrawCoordinates(point, s_spWidthOutward, -s_spWidthOutward, -1);
+            else if (s_spDrag != SpDrag.None && s_sp != null && s_sp.Obj == sp.Obj)
                 s_spCoordinates.Draw(point);
-            else DrawCoordinates(point, hoverVertex < 0 && hoverBezier < 0
+            // Ctrl on a banking handle: a drag changes the road width, so the arrows point in and out.
+            else if (bankingHandle && Event.current.control)
+            {
+                Vector3 outward = point - sp.GetWorldVertexPos(hovered);
+                DrawCoordinates(point, outward, -outward, -1);
+            }
+            else DrawCoordinates(point, bankingHandle
                 ? BankingCoordinates(sp, hovered, local) : SplineCoordinates(sp, hovered, local));
         }
     }
@@ -1103,6 +1184,7 @@ static partial class GPEdit
                 GPEditShared.DrawDot(s_sp.GetHandleWorldPosition(s_spMirrorVertex, -s_spSide), GPEditShared.VertexHover, 0.06f);
                 break;
             case SpDrag.Banking:
+            case SpDrag.Width:
                 GPEditShared.DrawDot(s_sp.GetBankingHandleWorld(s_spMirrorVertex, s_spSide), GPEditShared.VertexHover, 0.05f);
                 break;
         }
@@ -1174,6 +1256,9 @@ abstract class GPSpline
     public virtual float GetBankingAngle(int i) => 0f;
     public virtual void SetBankingAngle(int i, float rad) { }
     public virtual void ResetBanking(int i) { }
+    public virtual float GetWidthMultiplier(int i) => 1f;
+    public virtual void SetWidthMultiplier(int i, float multiplier) { }
+    public virtual void ResetWidth(int i) { }
 }
 
 sealed class GPSplinePipe : GPSpline
@@ -1322,5 +1407,8 @@ sealed class GPSplineRoad : GPSpline
     public override float GetBankingAngle(int i) => _r.GetVertexBankingAngle(i);
     public override void SetBankingAngle(int i, float rad) => _r.SetVertexBankingAngle(i, rad);
     public override void ResetBanking(int i) => _r.ResetVertexBanking(i);
+    public override float GetWidthMultiplier(int i) => _r.GetVertexWidthMultiplier(i);
+    public override void SetWidthMultiplier(int i, float multiplier) => _r.SetVertexWidthMultiplier(i, multiplier);
+    public override void ResetWidth(int i) => _r.ResetVertexWidth(i);
 }
 #endif

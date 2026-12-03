@@ -175,7 +175,7 @@ static class GreyboxLinkHierarchy
         return boxes.Count > 1 && ExclusiveParent(folder, boxes);
     }
 
-    static bool PlainFolder(Transform parent)
+    internal static bool PlainFolder(Transform parent)
     {
         if (parent == null || PrefabUtility.IsPartOfAnyPrefab(parent.gameObject)) return false;
         var stage = UnityEditor.SceneManagement.PrefabStageUtility.GetPrefabStage(parent.gameObject);

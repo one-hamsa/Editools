@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.Pool;
 
 /// <summary>
 /// Sub-object selection for Grey Primitive Edit Mode. Box faces, edges and corners, spline vertices with
@@ -183,6 +184,8 @@ static partial class GPEdit
                 if (sp == null || index >= sp.Count) return;
                 if (press.element.kind == SubKind.SplineVertex) StartSplineVertexMove(sp, index, press.mouse, press.reshape);
                 else if (press.element.kind == SubKind.SplineBezier) StartSplineBezier(sp, index, press.side, press.mouse);
+                // Ctrl held as the drag starts changes the road width instead of the banking.
+                else if (e.control) StartSplineWidth(sp, index, press.side, press.mouse);
                 else StartSplineBanking(sp, index, press.side, press.mouse);
                 s_sp = sp;
                 s_spButton = 0;
@@ -215,6 +218,123 @@ static partial class GPEdit
                 break;
             }
         }
+    }
+
+    // ─── Frame Selected ─────────────────────────────────────────
+
+    // Smallest framed size in meters, so F on one vertex or handle does not zoom in to a point.
+    const float k_MinFrameSize = 1f;
+    static readonly Vector3[] s_frameBoxCorners = new Vector3[8];
+    static readonly List<Greyroad.PathFrame> s_frameLedgeFrames = new List<Greyroad.PathFrame>(128);
+
+    /// <summary>
+    /// World bounds of the sub-object selection, for Frame Selected (F). False while Edit Mode is off or
+    /// nothing is sub-selected, so F frames the selected objects as usual.
+    /// </summary>
+    internal static bool TryGetSubSelectionBounds(out Bounds bounds)
+    {
+        bounds = default;
+        if (!Enabled || s_subSelection.Count == 0) return false;
+
+        using (ListPool<GreyPrimitive>.Get(out var targets))
+        using (HashSetPool<int>.Get(out var visited))
+        {
+            foreach (var go in Selection.gameObjects)
+                CollectEditablePrimitives(go.GetComponent<GreyPrimitive>(), targets, visited);
+            PruneSubSelection(targets);
+        }
+
+        bool any = false;
+        foreach (var element in s_subSelection)
+            EncapsulateElement(element, ref bounds, ref any);
+        if (!any) return false;
+        bounds.size = Vector3.Max(bounds.size, Vector3.one * k_MinFrameSize);
+        return true;
+    }
+
+    static void EncapsulateElement(in SubElement element, ref Bounds bounds, ref bool any)
+    {
+        switch (element.kind)
+        {
+            case SubKind.BoxFace:
+            case SubKind.BoxEdge:
+            case SubKind.BoxVertex:
+            {
+                ((Greybox)element.target).GetWorldCorners(s_frameBoxCorners);
+                if (element.kind == SubKind.BoxVertex)
+                {
+                    Encapsulate(s_frameBoxCorners[element.index], ref bounds, ref any);
+                    break;
+                }
+                var corners = element.kind == SubKind.BoxFace
+                    ? GPEditShared.FaceCornerIndices[element.index]
+                    : GPEditShared.EdgeCornerIndices[element.index];
+                foreach (int corner in corners) Encapsulate(s_frameBoxCorners[corner], ref bounds, ref any);
+                break;
+            }
+            case SubKind.SplineVertex:
+            case SubKind.SplineBezier:
+            case SubKind.SplineBanking:
+            {
+                var sp = ProbeSpline(element.target);
+                int i = element.index;
+                Encapsulate(sp.GetWorldVertexPos(i), ref bounds, ref any);
+                // The selection stores the vertex, not the handle side, so both handles are framed.
+                if (element.kind == SubKind.SplineBezier)
+                {
+                    Encapsulate(sp.GetHandleWorldPosition(i, +1), ref bounds, ref any);
+                    Encapsulate(sp.GetHandleWorldPosition(i, -1), ref bounds, ref any);
+                }
+                else if (element.kind == SubKind.SplineBanking && sp.HasBanking)
+                {
+                    Encapsulate(sp.GetBankingHandleWorld(i, +1), ref bounds, ref any);
+                    Encapsulate(sp.GetBankingHandleWorld(i, -1), ref bounds, ref any);
+                }
+                break;
+            }
+            case SubKind.LedgeFace:
+            case SubKind.LedgeEdge:
+            case SubKind.LedgeVertex:
+            {
+                var frames = s_frameLedgeFrames;
+                ((Greyroad)element.target).GetPathFramesWorld(frames);
+                // Legitimate filter: a ledge that lost its path has no geometry to frame.
+                if (frames.Count == 0) break;
+                if (element.kind == SubKind.LedgeVertex)
+                {
+                    Encapsulate(LedgeCorner(frames, element.index), ref bounds, ref any);
+                    break;
+                }
+                var corners = element.kind == SubKind.LedgeFace
+                    ? GPEditShared.FaceCornerIndices[element.index]
+                    : GPEditShared.EdgeCornerIndices[element.index];
+                // Corner bit 4 is the ledge's end: a face or edge with corners at both ends runs its whole path.
+                bool atStart = false, atEnd = false;
+                foreach (int corner in corners)
+                    if ((corner & 4) != 0) atEnd = true; else atStart = true;
+                foreach (int corner in corners)
+                {
+                    if (!(atStart && atEnd))
+                    {
+                        Encapsulate(LedgeCorner(frames, corner), ref bounds, ref any);
+                        continue;
+                    }
+                    foreach (var frame in frames) Encapsulate(SectionCorner(frame, corner), ref bounds, ref any);
+                }
+                break;
+            }
+        }
+    }
+
+    static void Encapsulate(Vector3 point, ref Bounds bounds, ref bool any)
+    {
+        if (any)
+        {
+            bounds.Encapsulate(point);
+            return;
+        }
+        bounds = new Bounds(point, Vector3.zero);
+        any = true;
     }
 }
 #endif

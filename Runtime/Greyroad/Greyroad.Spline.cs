@@ -148,6 +148,22 @@ public partial class Greyroad
 
     public void ResetVertexBanking(int index) => SetVertexBankingAngle(index, 0f);
 
+    // ─── Width helpers ──────────────────────────────────────────
+
+    /// <summary>Smallest width multiplier a vertex can be set to.</summary>
+    public const float MinVertexWidthMultiplier = 0.01f;
+
+    public float GetVertexWidthMultiplier(int index) => _vertices[index].widthMultiplier;
+
+    public void SetVertexWidthMultiplier(int index, float multiplier)
+    {
+        var v = _vertices[index];
+        v.widthMultiplier = Mathf.Max(MinVertexWidthMultiplier, multiplier);
+        _vertices[index] = v;
+    }
+
+    public void ResetVertexWidth(int index) => SetVertexWidthMultiplier(index, 1f);
+
     /// <summary>
     /// World-space position of a Banking handle endpoint at a vertex. The two banking handles
     /// at each vertex sit perpendicular to the spline tangent, are tilted by the vertex's
@@ -476,7 +492,9 @@ public partial class Greyroad
         var widthTan  = new float[vertCount];
         var heightTan = new float[vertCount];
         var bankTan   = new float[vertCount];
-        ComputeMonotoneTangents(widthVals,  vertexLen, widthTan,  smoothing);
+        // The first and last vertex keep their full width slope, so a wider end runs straight out to a
+        // sharp corner at the end cap instead of rounding off flat.
+        ComputeMonotoneTangents(widthVals,  vertexLen, widthTan,  smoothing, fullEndSlopes: true);
         ComputeMonotoneTangents(heightVals, vertexLen, heightTan, smoothing);
         ComputeMonotoneTangents(bankVals,   vertexLen, bankTan,   smoothing);
 
@@ -634,7 +652,8 @@ public partial class Greyroad
     /// overshoots between them. Scaling toward 0 stays inside the monotone region, so every value
     /// in between is also overshoot-free.
     /// </summary>
-    static void ComputeMonotoneTangents(float[] v, float[] x, float[] m, float smoothing)
+    /// <param name="fullEndSlopes">Leaves the first and last tangent unscaled by smoothing.</param>
+    static void ComputeMonotoneTangents(float[] v, float[] x, float[] m, float smoothing, bool fullEndSlopes = false)
     {
         int n = v.Length;
         if (n == 0) return;
@@ -678,7 +697,8 @@ public partial class Greyroad
         }
 
         float k = Mathf.Clamp01(smoothing);
-        for (int i = 0; i < n; i++) m[i] *= k;
+        int first = fullEndSlopes ? 1 : 0, last = fullEndSlopes ? n - 1 : n;
+        for (int i = first; i < last; i++) m[i] *= k;
     }
 
     // ─── Spline queries ─────────────────────────────────────────

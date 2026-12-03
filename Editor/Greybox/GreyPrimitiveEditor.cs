@@ -96,6 +96,16 @@ public class GreyPrimitiveEditor : Editor
         GreyBooleanLiveWatcher.Acquire();
     }
 
+    // Frame Selected (F) frames the Edit Mode sub-object selection when there is one. Protected, not
+    // private: Unity finds these by reflection on the derived editor type (GreyboxEditor).
+    protected bool HasFrameBounds() => GPEdit.TryGetSubSelectionBounds(out _);
+
+    protected Bounds OnGetFrameBounds()
+    {
+        GPEdit.TryGetSubSelectionBounds(out var bounds);
+        return bounds;
+    }
+
     protected virtual void OnDisable()
     {
         GreyBooleanLiveWatcher.Release();

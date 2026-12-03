@@ -45,7 +45,7 @@ with screenshot capture, and a set of scene editing accelerators.
 - `Editor/GPEditMode/GPEditGreybox.cs` — Greybox sub-element editing (faces, edges, extrude)
 - `Editor/GPEditMode/GPEditSpline.cs` — Greypipe/Greyroad spline editing (vertices, handles, banking, extend)
 - `Editor/GPEditMode/GPEditLedge.cs` — Greyroad ledges (create from an edge, end/face handles, split, unlink, folder)
-- `Editor/GPEditMode/GPEditSubSelection.cs` — sub-object selection (click-select, Ctrl add, press-to-drag threshold)
+- `Editor/GPEditMode/GPEditSubSelection.cs` — sub-object selection (click-select, Ctrl add, press-to-drag threshold, Frame Selected bounds)
 - `Editor/GPEditMode/GPEditBranch.cs` — Greyroad branch roads (RMB drag out of a road's spline) and Link (anchor a road end onto another road)
 - `Editor/GPEditMode/GPEditPipeLink.cs` — Greypipe Link (anchor a pipe end onto another pipe's spline; slide it, Ctrl = move it across the cross-section)
 - `Editor/GPEditMode/GPEditPipeClone.cs` — Greypipe Clone (a second pipe that shares the source's spline) and its Unlink
@@ -741,6 +741,11 @@ handles and a road's anchored (linked) first or last vertex are not.
   selection. It is not part of undo.
 - **Look:** selected elements are strong red and larger (`GPEditShared.Selected`); a selected
   box face is also filled red (`SelectedFace`).
+- **Frame Selected:** F (and Shift+F) frames the selected elements instead of the whole objects
+  (at least 1 m across; a selected Bezier or banking handle frames both handles of its vertex).
+  With nothing sub-selected, F is Unity's own. Hooked through the primitive inspectors
+  (`GreyPrimitiveEditor.HasFrameBounds`), so a selection mixing primitive types with no shared
+  inspector gets Unity's framing.
 - **Actions on a selection:** an action started on a selected element runs on every selected
   element of that kind; started on an unselected element it runs on that one alone and the
   selection is unchanged.
@@ -754,7 +759,8 @@ handles and a road's anchored (linked) first or last vertex are not.
 | Spline vertex LMB drag | Same Local / Global rule as boxes; other splines are rebuilt and recentered too |
 | Spline vertex MMB | All selected vertices are deleted |
 | Bezier / banking LMB drag | Handles follow by the same rule / get the same angle change |
-| Bezier / banking MMB | All selected are reset |
+| Banking Ctrl + LMB drag (width) | Every selected vertex's road edge moves in or out by the same world distance |
+| Bezier / banking MMB | All selected are reset (Ctrl + MMB on a banking handle resets their width) |
 | Ledge face LMB drag | Every selected ledge face moves by the same distance (tilt and end drags stay single) |
 | Ledge face MMB | Every selected face gets the clicked face's new visibility |
 | Ledge edge / corner LMB drag | Same Local / Global rule as box edges and corners, across any number of ledges |
@@ -793,12 +799,18 @@ The Scene View Local/Global setting chooses the coordinate frame:
 | Box face | Original signed object axis for that face | Current face normal | Move in the corresponding face plane |
 | Box edge | Original two object axes across the edge | Current adjacent face normals | Move along the third axis |
 | Road vertex/handle | World XZ plane | Vertex Bezier tangent and banking axis | Move along the plane normal |
-| Road banking handle | World up | Vertex cross-section up | Move in the horizontal plane (Global: world XZ; Local: banking axis and tangent) |
+| Road banking handle | World up | Vertex cross-section up | Held at drag start: road width (in / out along the handle). Pressed during a banking drag: move in the horizontal plane (Global: world XZ; Local: banking axis and tangent) |
 | Pipe vertex/handle | World XZ plane | Existing pipe main plane | Move along the plane normal |
 
 Spline endpoints move independently by default. Alt+LMB on an endpoint reshapes the interior
 vertices with it. Banking handles follow the chosen coordinates and derive the banking angle
 from the dragged position. MMB resets handles; inner vertices are smaller cubes than endpoints.
+**Road width.** Ctrl held when an LMB drag on a road banking handle starts changes the road's
+width at that vertex (`widthMultiplier`) instead of its banking: the handle moves in or out
+along its own axis and both edges move with it, so the spline stays the centre line. With Ctrl
+held, hovering a banking handle shows in / out arrows. A Ctrl click without a drag is still the
+selection toggle. Ctrl + MMB on a banking handle resets the width to 1. Anchored (linked)
+vertices cannot be changed, as for banking.
 **Vertex chamfer.** RMB-drag on an inner pipe / road vertex (not an end, which extends)
 splits it into two vertices that slide apart along the original curve toward the neighbouring
 vertices, by the distance the cursor has moved from the press (up to 90% of each segment). Both
@@ -827,6 +839,7 @@ highlighted in the action color of the drag.
 | Spline vertex | The vertex at the mirrored index (`count - 1 - index`) moves by the delta reflected across the plane perpendicular to the main axis; the middle vertex of an odd count moves alone |
 | Bezier handle | The mirrored vertex gets the reflected handle direction and the same length |
 | Road banking | The mirrored vertex gets the same angle change |
+| Road width | The mirrored vertex's edge moves in or out by the same distance |
 | Spline endpoint extend | The other end is extended by the reflected delta; the extra vertex is removed if Alt is released before mouse-up |
 
 Road **Spline Smoothing** (0-1, default 0) blends the authored Bezier path toward a
@@ -838,7 +851,9 @@ sampling use this same path. Insertion changes only the new vertex's authored da
 Cross-sections stay perpendicular to the evaluated tangent and bank around it, keeping
 `Base Width * widthMultiplier` across the road. Smoothing never narrows a turn to hide
 overlap. Explicit per-vertex width/height changes retain overshoot-free interpolation;
-Edge Smoothing now applies only to those values and banking. A turn tighter than the
+Edge Smoothing now applies only to those values and banking, except at the first and last
+vertex: there the width keeps its full slope toward the neighbour, so a wider (or narrower) end
+runs straight out to a sharp corner at the end cap instead of rounding off. A turn tighter than the
 road's half-width can still overlap its inside edge; move the vertices or change the path.
 
 **Action colors (required for future controls):** LMB manipulation highlights are blue.
