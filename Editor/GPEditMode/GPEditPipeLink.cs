@@ -143,12 +143,12 @@ static partial class GPEdit
 
     /// <summary>
     /// The end vertex Link acts on: the first or last vertex of <paramref name="pipe"/> when it is the
-    /// only sub-selected element and is not linked already.
+    /// only sub-selected element and is not linked already. A closed pipe has no end.
     /// </summary>
     internal static bool GetLinkablePipeEnd(Greypipe pipe, out bool atEnd)
     {
         atEnd = false;
-        if (s_subSelection.Count != 1) return false;
+        if (pipe.IsClosed || s_subSelection.Count != 1) return false;
         var element = s_subSelection[0];
         if (element.kind != SubKind.SplineVertex || !ReferenceEquals(element.target, pipe)) return false;
         int last = pipe.Vertices.Count - 1;

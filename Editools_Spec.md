@@ -39,16 +39,20 @@ with screenshot capture, and a set of scene editing accelerators.
 - `Editor/Greybox/GreySymmetryPlaneEditor.cs` — Grey Symmetry Plane and Plane Handle inspectors (Create Plane Handle, Update Symmetry, Clear) + GameObject/3D Object/Grey Symmetry Plane menu item
 - `Editor/Greybox/GreySymmetryBake.cs` — Grey Symmetry Plane update: classifies primitives against the plane, creates mirrored copies, cuts meshes that cross it
 - `Editor/HierarchyHeatmap/HierarchyHeatmap.cs` — recent-selection heatmap in Hierarchy
-- `Editor/QuickTransform/QuickTransform.cs` — hold W/E/R + drag whole-object transform tool
+- `Editor/QuickTransform/QuickTransform.cs` — hold W/E/R + drag transform tool (objects, or Grey Primitive sub-objects)
+- `Editor/QuickTransform/QuickTransformSubObjects.cs` — QuickTransform on the Grey Primitive sub-object selection (box from the points, one world-space transform per drag event)
 - `Editor/QuickTransform/QuickTransformConfig.cs` — per-project config SO for QuickTransform
 - `Editor/GPEditMode/GPEdit.cs` — Grey Primitive Edit Mode: toggle (Alt+~; with no Grey Primitive selected the press goes to `[ToggleEditModeShortcutHandler]` methods, see `Runtime/ToggleEditModeShortcutHandlerAttribute.cs`) + per-frame dispatch by primitive type
 - `Editor/GPEditMode/GPEditGreybox.cs` — Greybox sub-element editing (faces, edges, extrude)
 - `Editor/GPEditMode/GPEditSpline.cs` — Greypipe/Greyroad spline editing (vertices, handles, banking, extend)
 - `Editor/GPEditMode/GPEditLedge.cs` — Greyroad ledges (create from an edge, end/face handles, split, unlink, folder)
 - `Editor/GPEditMode/GPEditSubSelection.cs` — sub-object selection (click-select, Ctrl add, press-to-drag threshold, Frame Selected bounds)
+- `Editor/GPEditMode/GPEditSubSelectionTransform.cs` — the sub-object selection as a set of points another tool (QuickTransform) moves, rotates and scales
 - `Editor/GPEditMode/GPEditBranch.cs` — Greyroad branch roads (RMB drag out of a road's spline) and Link (anchor a road end onto another road)
 - `Editor/GPEditMode/GPEditPipeLink.cs` — Greypipe Link (anchor a pipe end onto another pipe's spline; slide it, Ctrl = move it across the cross-section)
 - `Editor/GPEditMode/GPEditPipeClone.cs` — Greypipe Clone (a second pipe that shares the source's spline) and its Unlink
+- `Editor/GPEditMode/GPEditRoadClone.cs` — Greyroad Clone (a second road that shares the source's spline) and its Unlink
+- `Editor/GPEditMode/GPEditLoop.cs` — closed loops of roads and pipes (the merge of two end vertices after a drag, Closed Loop in the Inspector)
 - `Editor/GPEditMode/GPEditGap.cs` — Greyroad gaps (MMB drag along a road's spline hides that stretch)
 - `Editor/GPEditMode/GPEditShared.cs` — shared hover math/colors (independent of QuickTransform)
 - `Editor/GPEditMode/GPEditTooltip.cs` — Scene View tooltip for the selected primitive type
@@ -201,11 +205,35 @@ When the tool before the key press was not Move, Rotate or Scale (View, Rect, Tr
 Primitive Edit Mode's `Tool.None`, a custom tool), releasing the key after a quick transform (a
 drag or a click) switches back to that tool. A tap without a click keeps Unity's tool switch.
 
-**Scope:** QuickTransform operates only on whole-object transforms — it has no Grey Primitive
-special-casing. Per-element editing of Grey Primitives (Greybox faces/edges, Greypipe/Greyroad
-spline vertices and handles) lives in the separate Grey Primitive Edit Mode (§13); the two
-coexist in the Scene View. On a Greybox/Greypipe/Greyroad, QuickTransform behaves exactly as it
+**Scope:** QuickTransform operates on whole-object transforms and knows no Grey Primitive type.
+Per-element editing of Grey Primitives (Greybox faces/edges, Greypipe/Greyroad spline vertices and
+handles) lives in the separate Grey Primitive Edit Mode (§13); the two coexist in the Scene View.
+On a Greybox/Greypipe/Greyroad with nothing sub-selected, QuickTransform behaves exactly as it
 does on any other object.
+
+**Sub-objects (`QuickTransformSubObjects.cs`):** while Edit Mode has box faces, edges or corners,
+spline vertices, or ledge faces, edges or corners selected, QuickTransform acts on them instead of
+the selected objects. Edit Mode supplies the selection as points
+(`GPEditSubSelectionTransform.cs`: box corners, spline vertex positions, ledge corners; a point
+shared by several selected elements counts once) and each drag event applies one world-space
+transform to their positions at the press.
+- The bounding box wraps the points. One owning primitive: the box is on that primitive's axes.
+  Several: the tightest of the world axes and the primitives' axes. The orientation is fixed at the
+  press and turns with a rotate.
+- W, E and R, their hover regions and their modifiers are the object ones. Shift does not
+  duplicate.
+- A single-axis scale goes down to zero (objects stop at 0.01): dragging the face to the opposite
+  face, or past it, puts every point on the anchor plane, which removes their spread along that
+  axis. With Alt the plane is through the box center. The scale is measured from the points, not
+  from the 0.05 minimum box, so points already on one plane across the axis stay there.
+- A rotate or scale also turns and resizes the Bezier handles of the selected spline vertices, so
+  one selected vertex can be turned in place. Banking and width are not changed.
+- Linked (anchored) spline vertices do not move. Selected Bezier or banking handles are not
+  points: with only those selected, QuickTransform acts on the objects.
+- A ledge moves through its eight corner offsets; its body between the ends follows the source
+  road, so a long face or edge does not turn rigidly.
+- Welded Greybox corners follow, Booleans are re-cut in draft during the drag, and pivots are
+  recentered at the release, as in the Edit Mode drags. One undo step per drag.
 
 **Priority over Edit Mode:** Quick Transform's controls come before Grey Primitive Edit Mode's.
 While a mode key is held or an operation runs (`QuickTransform.OwnsInput`), Edit Mode hovers
@@ -219,6 +247,7 @@ gizmos are drawn over them: its Scene View hook is kept after Edit Mode's
   and SkinnedMeshRenderers via mesh-local bounds, not inflated renderer.bounds)
 - Multi-selection: OBB using whichever target's rotation (or world axes) yields the
   smallest box around the selection; world axes win unless a rotation is ≥1% tighter
+- Sub-object selection: see **Sub-objects** above
 - Minimum extent clamped to 0.05 to prevent degenerate boxes
 
 **W = Move:**
@@ -262,7 +291,7 @@ gizmos are drawn over them: its Scene View hook is kept after Edit Mode's
   mid-drag
 
 **Shift + W/E:** Duplicate selection first, then transform the duplicates. Scale (R) never
-duplicates; Shift is its second-axis modifier.
+duplicates; Shift is its second-axis modifier. Sub-objects are never duplicated.
 
 **Settings (`EditoolsSettings.quickTransform*`, QuickTransform foldout):**
 
@@ -587,7 +616,8 @@ manager. The manager and primitive share the creation Undo step.
 **Editing — Grey Primitive Edit Mode (not QuickTransform):**
 - Per-element Greybox editing — face toggle, edge deform, face extrude — lives in Grey Primitive
   Edit Mode (§13). QuickTransform has no Greybox-specific path: it treats a Greybox like any other
-  object (whole-object move/rotate/scale on its renderer-derived OBB).
+  object (whole-object move/rotate/scale on its renderer-derived OBB), and moves sub-selected
+  faces, edges and corners as points Edit Mode hands it (§4 Sub-objects).
 - Edit Mode uses `GetWorldCorners()` for edge/face hover math. Corners are local-space, so a
   world-space drag delta is converted via `InverseTransformVector` before being written back.
 - After heavy corner deformation the OBB QuickTransform uses for rotate/scale may not perfectly
@@ -711,9 +741,10 @@ source under rotated, non-uniformly scaled parents is mirrored without it.
 A continuous, always-on editing layer for the **selected** Grey Primitive (Greybox / Greypipe /
 Greyroad). When enabled it draws the type-specific gizmos and routes mouse input straight to the
 primitive's sub-structure — no mode-key hold required. This is the home for all per-element Grey
-Primitive editing; **QuickTransform handles only whole-object transforms**, and the two coexist:
-Edit Mode consumes an event only when the cursor is over one of its sub-elements, otherwise the
-event falls through to QuickTransform.
+Primitive editing; **QuickTransform handles whole-object transforms and, through
+`GPEditSubSelectionTransform.cs`, moves, rotates and scales the sub-object selection** (§4
+Sub-objects). The two coexist: Edit Mode consumes an event only when the cursor is over one of its
+sub-elements, otherwise the event falls through to QuickTransform.
 
 **Toggle:** `Alt+~` while the Scene View is focused and one or more Grey Primitives are selected
 (`ShortcutManager`, rebindable in Edit ▸ Shortcuts). State is `SessionState`-backed — it persists
@@ -731,7 +762,8 @@ handles and a road's anchored (linked) first or last vertex are not.
   removes an element of the same kind; a different kind is ignored. A plain LMB click on no
   control clears the selection and is consumed (it does not pick another object); with an
   empty selection clicks reach Unity as before. Clicks while a Quick Transform key is held are
-  left alone.
+  left alone: with W, E or R held the selection is what Quick Transform transforms (§4
+  Sub-objects).
 - **Press vs drag:** an LMB press on a selectable element holds the Scene View control. Released
   within 3 px it is the click; past 3 px it starts that element's drag (same drag as before,
   measured from the press position). Ctrl held during a drag keeps its alternative-coordinates
@@ -759,7 +791,7 @@ handles and a road's anchored (linked) first or last vertex are not.
 | Spline vertex LMB drag | Same Local / Global rule as boxes; other splines are rebuilt and recentered too |
 | Spline vertex MMB | All selected vertices are deleted |
 | Bezier / banking LMB drag | Handles follow by the same rule / get the same angle change |
-| Banking Ctrl + LMB drag (width) | Every selected vertex's road edge moves in or out by the same world distance |
+| Banking Ctrl + LMB drag (width) | Every selected vertex's road edge on the dragged side moves in or out by the same world distance |
 | Bezier / banking MMB | All selected are reset (Ctrl + MMB on a banking handle resets their width) |
 | Ledge face LMB drag | Every selected ledge face moves by the same distance (tilt and end drags stay single) |
 | Ledge face MMB | Every selected face gets the clicked face's new visibility |
@@ -778,8 +810,10 @@ the dominant movement axis, the opposite way. RMB and MMB do nothing on a corner
 
 Across all Grey Primitives, RMB/MMB click actions run only on release of the pressed button.
 This includes box edge splitting and face hide/show, road/pipe vertex insertion and deletion,
-Bezier resets, and road banking resets. Any drag cancels the pending click and leaves Scene View
-camera navigation available. Changing selection, leaving Edit Mode, losing focus, or using Undo
+Bezier resets, and road banking resets. An MMB press on any Edit Mode element takes the mouse:
+the Scene View does not pan while it is held, and a release more than 3 px from the press does
+nothing. An RMB click only observes the press: any drag cancels it and leaves Scene View camera
+navigation available. Changing selection, leaving Edit Mode, losing focus, or using Undo
 also cancels it. Actions that require dragging, including face extrusion and spline endpoint
 extension, retain their drag behavior. Future RMB/MMB click actions must use this same handling.
 The click stays bound to the pressed primitive and control, even when other selected objects
@@ -806,11 +840,15 @@ Spline endpoints move independently by default. Alt+LMB on an endpoint reshapes 
 vertices with it. Banking handles follow the chosen coordinates and derive the banking angle
 from the dragged position. MMB resets handles; inner vertices are smaller cubes than endpoints.
 **Road width.** Ctrl held when an LMB drag on a road banking handle starts changes the road's
-width at that vertex (`widthMultiplier`) instead of its banking: the handle moves in or out
-along its own axis and both edges move with it, so the spline stays the centre line. With Ctrl
-held, hovering a banking handle shows in / out arrows. A Ctrl click without a drag is still the
-selection toggle. Ctrl + MMB on a banking handle resets the width to 1. Anchored (linked)
-vertices cannot be changed, as for banking.
+width at that vertex instead of its banking: only the dragged edge moves in or out along the
+cross-section; the other edge and the spline stay in place. The vertex stores the result as
+`widthMultiplier` plus `sideOffset` (the cross-section centre's shift from the spline along its
+width axis, in base-width units; 0 = centred). The two edges are interpolated separately between
+vertices, so an edge left in place stays in place along the road. Banking still rotates the
+cross-section around the spline. Ledges, branch anchors, gaps and path frames use the shifted
+centre. With Ctrl held, hovering a banking handle shows in / out arrows. A Ctrl click without a
+drag is still the selection toggle. Ctrl + MMB on a banking handle resets the width to 1 and the
+side offset to 0. This works on anchored (linked) vertices too.
 **Vertex chamfer.** RMB-drag on an inner pipe / road vertex (not an end, which extends)
 splits it into two vertices that slide apart along the original curve toward the neighbouring
 vertices, by the distance the cursor has moved from the press (up to 90% of each segment). Both
@@ -839,7 +877,7 @@ highlighted in the action color of the drag.
 | Spline vertex | The vertex at the mirrored index (`count - 1 - index`) moves by the delta reflected across the plane perpendicular to the main axis; the middle vertex of an odd count moves alone |
 | Bezier handle | The mirrored vertex gets the reflected handle direction and the same length |
 | Road banking | The mirrored vertex gets the same angle change |
-| Road width | The mirrored vertex's edge moves in or out by the same distance |
+| Road width | The mirrored vertex's edge on the same side moves in or out by the same distance |
 | Spline endpoint extend | The other end is extended by the reflected delta; the extra vertex is removed if Alt is released before mouse-up |
 
 Road **Spline Smoothing** (0-1, default 0) blends the authored Bezier path toward a
@@ -849,7 +887,7 @@ tangent direction at each join. Stored Bezier handles remain symmetric and uncha
 only the evaluated path changes. Preview, picking, insertion, banking axes and mesh
 sampling use this same path. Insertion changes only the new vertex's authored data.
 Cross-sections stay perpendicular to the evaluated tangent and bank around it, keeping
-`Base Width * widthMultiplier` across the road. Smoothing never narrows a turn to hide
+`Base Width * widthMultiplier` across the road, centred `Base Width * sideOffset` from the spline. Smoothing never narrows a turn to hide
 overlap. Explicit per-vertex width/height changes retain overshoot-free interpolation;
 Edge Smoothing now applies only to those values and banking, except at the first and last
 vertex: there the width keeps its full slope toward the neighbour, so a wider (or narrower) end
@@ -959,15 +997,20 @@ drags its end vertex (green), then selects it. While the button is held the pres
 reach Scene View camera navigation. The new road copies the source's size, smoothing, face visibility and
 renderer settings. Its first vertex is anchored: it stays on the source spline at the same
 place along it (segment index + length fraction, shifted with source vertex inserts and
-deletes) and is moved there whenever the source is rebuilt. It is also matched to the
+deletes) and is moved there whenever the source is rebuilt. By default it also follows the
 source's surface there so the meshes meet flush: its banking follows the source's up, its
 Bezier handle is kept in the source's surface plane (only its horizontal direction and length
-are free) and Spline Smoothing does not bend it. The anchored vertex is drawn as a yellow
+are free) and Spline Smoothing does not bend it. Dragging its Bezier handle or its banking
+handle like any other vertex's overrides that part: it keeps the value set by hand and stops
+following the source (`_branchHandleOverridden` / `_branchBankingOverridden` and the `_endBranch*`
+twins; the banking still follows the source's up rolled around an overridden handle unless it is
+overridden too). MMB on that handle resets it and makes it follow the source again. Linking a
+vertex starts with both following. The anchored vertex is drawn as a yellow
 sphere in a ring; LMB-drag slides it along the source spline only. Ctrl+LMB-drag (or Ctrl
 pressed mid-drag) moves it sideways instead, along the source's cross-section at that point,
 toward either edge (stored as an offset in source local units, kept when sliding; a blue arrow
-shows the axis while Ctrl is held). It has no other controls
-and is never mirrored or extended; everything else on the branch is a normal road. The
+shows the axis while Ctrl is held). Its position is never moved by a vertex drag, a mirror or an
+extend; everything else on the branch is a normal road. The
 Inspector shows "Start on <source>" / "End on <source>" (or "Ledge of <source>") with an
 **Unlink** button that frees that vertex and keeps the road's shape. Deleting the source also
 frees the branch.
@@ -1018,6 +1061,42 @@ shows **Unlink Start** / **Unlink End**; the Inspector shows "Start on <source>"
 `_branchSource` / `_branchParam` / `_branchOffset` (a `Vector2`), the `_endBranch*` twins, and the
 source's `_branches` reverse index.
 
+**Closed loops (Greyroad and Greypipe, `GPEditLoop.cs`).** A road or a pipe can be a loop: a last
+segment runs from the last vertex back to the first, and it has no ends.
+- **Close by dragging:** in Edit Mode, release a dragged end vertex (an LMB move, or the new vertex
+  of an RMB extend) within **Loop Merge Distance** of the other end (Editools Settings > Grey
+  Primitives > Edit Mode; world units, default 0.3, 0 = never ask). While a release would ask, the
+  other end shows a dot. A dialog asks to merge. On **Merge** the dragged vertex is removed and the
+  vertex it was dropped on keeps its position, handle and other values. The merge is one undo step,
+  separate from the drag. A loop has at least 3 vertices: with fewer left after the merge, a Scene
+  View note says so and nothing changes. A linked end is unlinked; the dialog says so.
+- **Inspector:** **Closed Loop** (one selected road or pipe, not a ledge). On adds the closing
+  segment and keeps every vertex; it merges the two ends when they are in one place. Off opens the
+  loop at its first vertex: a new last vertex lies on top of the first, and the shape stays.
+- **Not on a loop:** end caps (a road's Cap A / Cap B and a pipe's Start Cap / End Cap are disabled,
+  and a pipe with a Shell Width has no end walls), linked ends and **Link**, RMB extend, Alt reshape
+  from an endpoint. RMB-drag on any vertex chamfers it. Delete is refused at 3 vertices.
+- **Kept:** inserting a vertex on the closing segment; roads and pipes linked onto the loop, and
+  new links anywhere on it; ledges and gaps (closing and opening do not change path parameters). A
+  gap cuts the loop open, with a cap on each side. A ledge over the whole loop is a loop as well.
+  A ledge and a gap can run across the first vertex: their end drags, ledge creation, ledge end
+  extrusion and gap creation carry on over it, and a ledge end stops where the ledge covers the
+  whole loop. Such a range is stored with its end past the path's end (`SegmentCount` higher).
+  Opening the loop cuts it there: the ledge keeps the part before the path's end, the gap becomes two.
+  Clones (shared spline) close and open together.
+- **Shape:** the path, Spline Smoothing, width, height and banking run on through the first vertex.
+  A road's texture is stretched or squeezed along the path, by less than half a repeat in total, so
+  it repeats a whole number of times round the loop. A pipe's cross-section is turned evenly along
+  the path so it meets itself, which shows on an open arc.
+- **Symmetry:** mirrors around the first vertex: vertex `i` pairs with vertex `Count - i`.
+- **Booleans:** a closed road or pipe is a Subject and an Operator like an open one; its solid is a
+  ring without end faces.
+- **Data:** `_closed` on `Greyroad` and `Greypipe`. API: `IsClosed`, `SegmentCount` (the vertex
+  count on a loop), `CloseLoop(keepLast)`, `CloseLoopWithSegment()`, `OpenLoop()`.
+- **Limits:** a road's corner offsets can show a step at the first vertex. An unlinked ledge
+  cannot be closed by dragging its ends together; a ledge of a closed road becomes a loop when an
+  end is dragged all the way round.
+
 **Clone (Greypipe, `GPEditPipeClone.cs`).** **Clone** in the Greypipe Inspector creates a second
 pipe in the same place, with the source's settings, that shares the source's spline. Pipes that
 share a spline have the same vertices (position, handle, per-vertex girth multiplier), each in its
@@ -1040,8 +1119,26 @@ set of its original; two clones duplicated together form a new set of their own.
   others' vertices; undo restores the edited pipe and its rebuild copies the vertices back.
 - **Links:** a vertex insert, delete or extend shifts the anchors of the pipes linked to any pipe
   of the set.
-- **Booleans:** outside Edit Mode, `GreyPrimitiveEditor.RebuildMeshWithSharedSplinePipes` re-bakes
+- **Booleans:** outside Edit Mode, `GreyPrimitiveEditor.RebuildMeshWithSharedSplines` re-bakes
   the Booleans fed by the pipes a rebuild changed.
+
+**Clone (Greyroad, `GPEditRoadClone.cs`).** **Clone** in the Greyroad Inspector (not on a ledge)
+works as the Greypipe Clone above: the new road takes the source's settings once and shares its
+spline, so every vertex value (position, handle, width, height and banking multipliers) is shared,
+and the Inspector shows "Shares spline with <road>" with **Unlink**. Per road: Transform, width,
+height, subdivisions, Spline / Edge Smoothing, Banking Relaxation, texture mapping, faces, corner
+offsets, gaps, renderer settings, ledges, branch links and Booleans. A different Spline Smoothing
+gives the clones different paths through the same vertices. The clone is placed beside the
+source, outside its ledge folder and any Boolean.
+- **Data:** `_sharedSplineRoads` on every road of the set lists all the others.
+- **Sync, pivot, undo and Booleans:** as for pipes (`Greyroad.CopySplineToSharedRoads`,
+  `RejoinSharedSpline`, `RecenterPivot`).
+- **Links:** a vertex insert, delete or extend shifts the gaps, ledge ranges and branch anchors of
+  every road of the set.
+- **Anchored ends:** a vertex anchored on one road of the set (a branch end) is anchored on every
+  road of the set: each rebuild applies that road's anchor to it (`AnchorSharedSplineVertices`),
+  and it shows and edits as linked on all of them. A handle or banking override set on any of
+  them is stored on the anchoring road.
 
 In Edit Mode, selecting a seam-linked greybox expands the selection to its entire connected
 group. Entering Edit Mode also expands the current selection. Outside Edit Mode, selection
@@ -1273,20 +1370,22 @@ Booleans while the Edit Mode hook is live.
   its own and skips the cells an Operator's bounds do not reach. Reason: on a bent pipe every
   wall triangle has a plane of its own, and one BSP over all of them splits each wall by the
   planes of the others (measured: about 6 times the fragments, which the strip and face
-  rebuild then pays for). A road is one solid (cell 0). A pipe used as an Operator of a Subject
-  that is not curved is also cut in cells (see "Operators in cells" below); as an Operator of a
-  curved Subject it is taken as one solid, without the faces between cells. Dropping the faces
-  between cells after the cut is
+  rebuild then pays for). A road is one solid (cell 0). A pipe used as an Operator is also cut in
+  cells, of any Subject: a curved Subject's pieces are each cut by the pipe's cells that reach
+  them (`CsgCellSubtraction.Subtract` per piece), a Subject that is not curved as described in
+  "Operators in cells" below. Dropping the faces between cells after the cut is
   right only while the cut reaches the cells on both sides of a face alike. Where an Operator's
   face lies in the plane of such a face (a box face on a ring of a straight pipe, or through its
   path) it does not, so `GreyBooleanResult.SplitIntoPieces` joins the two cells into one piece
-  before the cut (`CsgSourcePatch.otherCell`).
+  before the cut (`CsgSourcePatch.otherCell`). That test looks only at an Operator's surface,
+  not at the faces between its own cells.
 - **Operator prepared once:** all the pieces of one level are cut by the same Operator, so
-  `ComputeCurvedChainSolid` builds its BSP tree once (`CsgCutter`, `CsgCutter.cs`) and every
-  piece only reads it. Per piece, only the Operator's faces whose bounds meet the piece's are
-  clipped against it. A piece that no such face reaches lies whole inside or outside the
-  Operator: one of its polygons is clipped to tell which, and the piece is dropped or kept
-  without being split. `CsgCutter.SubtractFrom` gives the solid `CsgSolid.Subtract` gives.
+  `ComputeCurvedChainSolid` prepares it once: the cells of a curved Operator, else one BSP tree
+  (`CsgCutter`, `CsgCutter.cs`) that every piece only reads. Per piece, only the Operator's faces
+  whose bounds meet the piece's are clipped against it. A piece that no such face reaches lies
+  whole inside or outside the Operator: one of its polygons is clipped to tell which, and the
+  piece is dropped or kept without being split. `CsgCutter.SubtractFrom` gives the solid
+  `CsgSolid.Subtract` gives.
 - **Operators in cells:** a Subject that is not curved (a box, a compound, a mesh, another
   bake's solid) is cut by all its levels in one pass, `CsgCellSubtraction.Subtract`
   (`CsgCellSubtraction.cs`), which gives the solid one `CsgSolid.Subtract` per level gives. Every
@@ -1299,6 +1398,14 @@ Booleans while the Edit Mode hook is live.
   through itself (a bend tighter than the pipe's radius) only damages the result next to it.
   Measured offline on a box minus 5 bent pipes (12k Operator polygons): 10.1 s and 230k
   fragments before, 0.13 s and 10.7k fragments with cells.
+- **Compounds with a curved part:** a `GreyboxCompound` that holds a pipe or a road joins its parts
+  cell by cell (`CsgCellSubtraction.Union`) instead of one BSP union per part: each part is a list of
+  cells (the curved part's own cells, one cell for any other part) and a cell's surface keeps what
+  lies outside every other part; where two parts have a face in one plane facing the same way, the
+  earlier part keeps it. As an Operator such a compound is cut with those cells, each with the surface
+  the join kept (`CsgCell.WithSurface`), in both the Subject paths above. A compound of boxes only is
+  still joined with `CsgSolid.Union`. Measured offline on a box and 3 bent pipes: join 1.8 s and 119k
+  polygons before, 0.1 s and 9.7k with cells; as an Operator 1.1 s before, 0.05 s with cells.
 - **Remesh cost:** `GreyFaceOutline.WeldSeams` looks up nearby points in buckets instead of
   comparing every point with every other, and `MeshFaces` clips a grid cell with Clipper only
   when an outline edge runs through it; a cell no edge runs through is whole inside or outside
@@ -1319,6 +1426,8 @@ Booleans while the Edit Mode hook is live.
 - `GPEditLedge.cs` — Greyroad ledges: creation from a road edge, end and face handles, split, unlink, `Linked Greyroads` folder
 - `GPEditPipeLink.cs` — Greypipe Link: the link pick, the slide of a linked end along its source pipe and its Ctrl cross-section offset
 - `GPEditPipeClone.cs` — Greypipe Clone: creates a pipe that shares the source's spline; Unlink takes a pipe out of the set
+- `GPEditRoadClone.cs` — Greyroad Clone: creates a road that shares the source's spline; Unlink takes a road out of the set
+- `GPEditLoop.cs` — closed loops: the offer to merge a road's or a pipe's two end vertices after a drag, Closed Loop in the Inspector, the mirror pairing on a loop
 - `GPEditCoordinates.cs` - coordinate frames, common drag/axis-lock behavior and hover arrows
 - `GPEditShared.cs` — shared hover math, colors, and lookup tables; deliberately independent of QuickTransform
 - `GPEditTooltip.cs` — Scene View tooltip listing the actions for the selected primitive type
@@ -1326,7 +1435,9 @@ Booleans while the Edit Mode hook is live.
 
 **Migration note:** This system replaced QuickTransform's former Special (Q-held) mode and its
 Greybox edge/extrude special-casing. The Greypipe girth and Greyroad width quick-adjust drags
-that lived in the old Special mode were dropped and not carried over.
+that lived in the old Special mode were dropped and not carried over. QuickTransform's later
+sub-object support (§4 Sub-objects) holds no primitive-specific code: it transforms points that
+`GPEditSubSelectionTransform.cs` reads and writes.
 
 ---
 
@@ -1387,7 +1498,7 @@ warping to avoid DPI/window-offset conversion issues.
 - SceneMaterialOverride does not handle particles, UI, or terrain — only MeshRenderer
   and SkinnedMeshRenderer
 - QuickTransform does not support custom pivot points — uses selection center (single)
-  or average position (multi)
+  or average position (multi; for sub-objects, the average of their points)
 - SnapToSurface does not use Physics colliders — uses direct mesh triangle intersection
 - No runtime assembly or runtime behavior beyond the SceneMaterialOverride backup system
 

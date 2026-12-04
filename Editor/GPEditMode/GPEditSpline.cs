@@ -5,7 +5,8 @@ using UnityEngine;
 using UnityEngine.Pool;
 
 /// <summary>Shared spline controls: Ctrl changes coordinates, Shift locks an axis, Alt reshapes from an endpoint,
-/// Alt pressed during a drag mirrors it onto the vertex at the mirrored index.</summary>
+/// Alt pressed during a drag mirrors it onto the vertex at the mirrored index. A closed loop has no endpoints
+/// (GPEditLoop.cs).</summary>
 static partial class GPEdit
 {
     enum SpDrag { None, VertexMove, Bezier, Banking, Width, Extend, Branch, AnchorSlide, Chamfer }
@@ -30,8 +31,9 @@ static partial class GPEdit
 
     // Width (Ctrl + LMB drag on a road banking handle)
     static float    s_spWidthStartMultiplier;
-    static float    s_spWidthStartHalf;   // world distance from the vertex to the dragged handle at drag start
-    static Vector3  s_spWidthOutward;     // world unit direction from the vertex to the dragged handle
+    static float    s_spWidthStartSideOffset;
+    static float    s_spWidthStartWorld;  // world distance between the vertex's two width edges at drag start
+    static Vector3  s_spWidthOutward;     // world unit direction from the opposite edge to the dragged one
 
     static int      s_spExtendEdge;
     static Vector3[] s_spReshape;
@@ -45,7 +47,8 @@ static partial class GPEdit
     static float    s_spMirrorStartHandleLength;
     static float    s_spMirrorStartBankingAngle;
     static float    s_spMirrorStartWidth;
-    static float    s_spMirrorStartHalfWidth;
+    static float    s_spMirrorStartSideOffset;
+    static float    s_spMirrorStartWidthWorld;
     static bool     s_spMirrorApplied;    // the last event wrote mirrored values to s_spMirrorVertex
     static bool     s_spMirrorExtended;   // a symmetric extend holds a vertex at the other end
 
@@ -66,7 +69,8 @@ static partial class GPEdit
         public Vector3 startEndpoint;  // Bezier: world position of the handle on the lead's side
         public float startBanking;
         public float startWidth;
-        public float startHalfWidth;   // world distance from the vertex to its banking handle
+        public float startSideOffset;
+        public float startWidthWorld;  // world distance between the vertex's two width edges
         public CoordinateFollower follower;
     }
 
@@ -124,7 +128,7 @@ static partial class GPEdit
             hasPreview = true;
         }
 
-        bool altEndpoint = e.button == 0 && (hoverVertex == 0 || hoverVertex == sp.Count - 1);
+        bool altEndpoint = e.button == 0 && !sp.IsClosed && (hoverVertex == 0 || hoverVertex == sp.Count - 1);
         if (e.type == EventType.MouseDown && (!e.alt || altEndpoint) && (e.button == 0 || e.button == 1 || e.button == 2))
             BeginSpline(sv, e, sp, hoverVertex, hoverBezier, hoverBezierSide, hoverBank, hoverBankSide);
 
@@ -215,7 +219,7 @@ static partial class GPEdit
 
     static void BeginSpline(SceneView sv, Event e, GPSpline sp, int vertex, int bezier, int bezierSide, int bank, int bankSide)
     {
-        bool isEnd(int i) => i == 0 || i == sp.Count - 1;
+        bool isEnd(int i) => !sp.IsClosed && (i == 0 || i == sp.Count - 1);
 
         if (vertex >= 0 && sp.IsAnchoredVertex(vertex))
         {
@@ -248,8 +252,6 @@ static partial class GPEdit
         }
         else if (bank >= 0)
         {
-            // Legitimate filter: a branch start's banking follows its source road.
-            if (sp.IsAnchoredVertex(bank)) return;
             switch (e.button)
             {
                 case 0: BeginSubPress(e, (GreyPrimitive)sp.Obj, SubKind.SplineBanking, bank, bankSide); return;
@@ -339,7 +341,7 @@ static partial class GPEdit
         CaptureSplineMirror(sp, vertex);
         s_spCoordinates.Begin(sp.GetWorldVertexPos(vertex), mousePos, SplineCoordinates(sp, vertex, false), SplineCoordinates(sp, vertex, true));
         CaptureSplineFollowers(sp, SubKind.SplineVertex, vertex, "Move Vertex");
-        bool isEnd = vertex == 0 || vertex == sp.Count - 1;
+        bool isEnd = !sp.IsClosed && (vertex == 0 || vertex == sp.Count - 1);
         s_spDoReshape = isEnd && sp.Count > 2 && reshape;
         s_spReshape = s_spDoReshape ? CaptureReshape(sp) : null;
     }
@@ -372,7 +374,10 @@ static partial class GPEdit
         CaptureSplineFollowers(sp, SubKind.SplineBanking, vertex, "Bank Vertex");
     }
 
-    /// <summary>Ctrl + LMB drag on a road banking handle: moves the road edge at the vertex in or out, keeping the spline as the centre line.</summary>
+    /// <summary>
+    /// Ctrl + LMB drag on a road banking handle: moves that road edge at the vertex in or out. The other
+    /// edge and the spline stay in place; the cross-section's side offset takes up the difference.
+    /// </summary>
     static void StartSplineWidth(GPSpline sp, int vertex, int side, Vector2 mousePos)
     {
         BeginSplineUndo(sp, "Road Width");
@@ -380,19 +385,20 @@ static partial class GPEdit
         s_spVertex = vertex;
         s_spSide = side;
         s_spWidthStartMultiplier = sp.GetWidthMultiplier(vertex);
+        s_spWidthStartSideOffset = sp.GetSideOffset(vertex);
         CaptureSplineMirror(sp, vertex);
         s_spBezierStartEndpoint = sp.GetBankingHandleWorld(vertex, side);
-        Vector3 outward = s_spBezierStartEndpoint - sp.GetWorldVertexPos(vertex);
-        s_spWidthStartHalf = outward.magnitude;
-        s_spWidthOutward = outward.normalized;
+        Vector3 across = s_spBezierStartEndpoint - sp.GetBankingHandleWorld(vertex, -side);
+        s_spWidthStartWorld = across.magnitude;
+        s_spWidthOutward = across.normalized;
         var coordinates = new EditCoordinates { a = s_spWidthOutward, alternateA = s_spWidthOutward };
         s_spCoordinates.Begin(s_spBezierStartEndpoint, mousePos, coordinates, coordinates);
         CaptureSplineFollowers(sp, SubKind.SplineBanking, vertex, "Road Width");
     }
 
-    /// <summary>World distance from a vertex to its banking handles: the road's half width there.</summary>
-    static float SplineHalfWidthWorld(GPSpline sp, int vertex)
-        => Vector3.Distance(sp.GetBankingHandleWorld(vertex, +1), sp.GetWorldVertexPos(vertex));
+    /// <summary>World distance between a vertex's two banking handles: the road's width there.</summary>
+    static float SplineWidthWorld(GPSpline sp, int vertex)
+        => Vector3.Distance(sp.GetBankingHandleWorld(vertex, +1), sp.GetBankingHandleWorld(vertex, -1));
 
     /// <summary>
     /// When the lead vertex (or handle) is selected, gathers every other selected one of that kind
@@ -409,9 +415,10 @@ static partial class GPEdit
         {
             if (element.Matches(leadTarget, kind, vertex)) continue;
             GPSpline sp = SplineFollowerBinding(lead, element.target, undoName);
-            // Legitimate filter: a vertex removed since it was selected, a branch start (it stays
-            // on its source road) and a pipe in a banking selection take no part.
-            if (sp == null || element.index >= sp.Count || sp.IsAnchoredVertex(element.index)) continue;
+            // Legitimate filter: a vertex removed since it was selected, a linked vertex in a vertex move (it
+            // stays on its source road) and a pipe in a banking selection take no part.
+            if (sp == null || element.index >= sp.Count) continue;
+            if (kind == SubKind.SplineVertex && sp.IsAnchoredVertex(element.index)) continue;
             if (kind == SubKind.SplineBanking && !sp.HasBanking) continue;
 
             var entry = new SpFollower
@@ -422,7 +429,8 @@ static partial class GPEdit
                 startEndpoint = sp.GetHandleWorldPosition(element.index, s_spSide),
                 startBanking = sp.GetBankingAngle(element.index),
                 startWidth = sp.GetWidthMultiplier(element.index),
-                startHalfWidth = sp.HasBanking ? SplineHalfWidthWorld(sp, element.index) : 0f,
+                startSideOffset = sp.GetSideOffset(element.index),
+                startWidthWorld = sp.HasBanking ? SplineWidthWorld(sp, element.index) : 0f,
             };
             entry.follower.Begin(kind == SubKind.SplineBanking
                 ? BankingCoordinates(sp, element.index, true) : SplineCoordinates(sp, element.index, true), ref s_spCoordinates);
@@ -471,16 +479,18 @@ static partial class GPEdit
     /// <summary>Snapshots the vertex at the mirrored index, which a symmetric drag changes along with <paramref name="vertex"/>.</summary>
     static void CaptureSplineMirror(GPSpline sp, int vertex)
     {
-        s_spMirrorAxis = sp.MainAxisWorld;
-        int mirror = sp.Count - 1 - vertex;
-        s_spMirrorVertex = mirror == vertex || sp.IsAnchoredVertex(mirror) ? -1 : mirror;
+        s_spMirrorAxis = SplineMirrorAxis(sp);
+        int mirror = SplineMirrorIndex(sp, vertex);
+        // A linked mirror vertex stays on its source road: it takes part in handle, banking and width drags only.
+        s_spMirrorVertex = mirror == vertex || (sp.IsAnchoredVertex(mirror) && s_spDrag == SpDrag.VertexMove) ? -1 : mirror;
         if (s_spMirrorVertex < 0) return;
         s_spMirrorStartLocalPos = sp.GetLocalVertexPos(mirror);
         s_spMirrorStartHandleDirLocal = sp.Transform.InverseTransformDirection(sp.GetHandleDirWorld(mirror));
         s_spMirrorStartHandleLength = sp.GetHandleLength(mirror);
         s_spMirrorStartBankingAngle = sp.GetBankingAngle(mirror);
         s_spMirrorStartWidth = sp.GetWidthMultiplier(mirror);
-        s_spMirrorStartHalfWidth = sp.HasBanking ? SplineHalfWidthWorld(sp, mirror) : 0f;
+        s_spMirrorStartSideOffset = sp.GetSideOffset(mirror);
+        s_spMirrorStartWidthWorld = sp.HasBanking ? SplineWidthWorld(sp, mirror) : 0f;
     }
 
     /// <summary>
@@ -489,7 +499,7 @@ static partial class GPEdit
     /// </summary>
     static bool SplineMirrorNeedsWrite()
     {
-        // Legitimate filter: the middle vertex of an odd count is its own mirror.
+        // Legitimate filter: the middle vertex of an odd count, and a loop's first vertex, is its own mirror.
         if (s_spMirrorVertex < 0) return false;
         bool write = s_spCoordinates.symmetric || s_spMirrorApplied;
         s_spMirrorApplied = s_spCoordinates.symmetric;
@@ -574,7 +584,7 @@ static partial class GPEdit
         {
             var sp = ReferenceEquals(element.target, target) ? clicked : CreateSplineBinding(element.target);
             if (sp == null || element.index >= sp.Count) continue; // stale index
-            if (kind == SubKind.SplineBanking && (!sp.HasBanking || sp.IsAnchoredVertex(element.index))) continue;
+            if (kind == SubKind.SplineBanking && !sp.HasBanking) continue;
             action(sp, element.index);
         }
         Undo.CollapseUndoOperations(group);
@@ -682,6 +692,7 @@ static partial class GPEdit
                 s_spDrag == SpDrag.Bezier ? s_spVertex : -1, s_spSide,
                 s_spDrag == SpDrag.Banking || s_spDrag == SpDrag.Width ? s_spVertex : -1, s_spSide, false, default);
             DrawSplineSymmetryHighlight();
+            DrawLoopMergeHint();
         }
     }
 
@@ -788,20 +799,30 @@ static partial class GPEdit
 
     static void ApplySplineWidth(Vector2 mousePos)
     {
-        // World distance the dragged handle moved away from the spline; every other vertex's edge moves by the same distance.
+        // World distance the dragged edge moved outward; every other vertex's edge on the same side moves by the same distance.
         float outward = Vector3.Dot(s_spCoordinates.Update(mousePos), s_spWidthOutward);
-        s_sp.SetWidthMultiplier(s_spVertex, ScaledWidthMultiplier(s_spWidthStartMultiplier, s_spWidthStartHalf, outward));
+        MoveWidthEdge(s_sp, s_spVertex, s_spWidthStartMultiplier, s_spWidthStartSideOffset, s_spWidthStartWorld, outward);
         foreach (var entry in s_spFollowers)
-            entry.sp.SetWidthMultiplier(entry.vertex, ScaledWidthMultiplier(entry.startWidth, entry.startHalfWidth, outward));
+            MoveWidthEdge(entry.sp, entry.vertex, entry.startWidth, entry.startSideOffset, entry.startWidthWorld, outward);
         if (SplineMirrorNeedsWrite())
-            s_sp.SetWidthMultiplier(s_spMirrorVertex, s_spCoordinates.symmetric
-                ? ScaledWidthMultiplier(s_spMirrorStartWidth, s_spMirrorStartHalfWidth, outward)
-                : s_spMirrorStartWidth);
+            MoveWidthEdge(s_sp, s_spMirrorVertex, s_spMirrorStartWidth, s_spMirrorStartSideOffset, s_spMirrorStartWidthWorld,
+                s_spCoordinates.symmetric ? outward : 0f);
     }
 
-    /// <summary>Width multiplier that moves an edge <paramref name="startHalf"/> (world) from the spline by <paramref name="outward"/>.</summary>
-    static float ScaledWidthMultiplier(float startMultiplier, float startHalf, float outward)
-        => startHalf > 1e-5f ? startMultiplier * (startHalf + outward) / startHalf : startMultiplier;
+    /// <summary>
+    /// Moves the s_spSide width edge of a vertex <paramref name="outward"/> (world) from where it started; the
+    /// opposite edge keeps its place. <paramref name="startWidthWorld"/> is the world distance between the two edges.
+    /// </summary>
+    static void MoveWidthEdge(GPSpline sp, int vertex, float startWidth, float startSideOffset, float startWidthWorld, float outward)
+    {
+        float width = startWidthWorld > 1e-5f
+            ? Mathf.Max(Greyroad.MinVertexWidthMultiplier, startWidth * (startWidthWorld + outward) / startWidthWorld)
+            : startWidth;
+        // Edges in base-width units from the spline: the opposite one stays where it was.
+        float fixedEdge = startSideOffset - s_spSide * startWidth * 0.5f;
+        sp.SetWidthMultiplier(vertex, width);
+        sp.SetSideOffset(vertex, fixedEdge + s_spSide * width * 0.5f);
+    }
 
     static void ApplySplineExtend(Vector2 mousePos)
     {
@@ -872,14 +893,16 @@ static partial class GPEdit
         const string label = "Chamfer Vertex";
         var sp = s_sp;
         int vertex = s_spVertex;
-        // The vertex can be gone, or have become an end, after an undo during the press.
-        if (vertex <= 0 || vertex >= sp.Count - 1) return;
+        // The vertex can be gone, or have become an end, after an undo during the press. A loop has no ends.
+        bool closed = sp.IsClosed;
+        if (vertex < 0 || vertex >= sp.Count || (!closed && (vertex == 0 || vertex == sp.Count - 1))) return;
 
-        sp.GetSegmentControlPointsWorld(vertex - 1, out s_spChamferBefore[0], out s_spChamferBefore[1], out s_spChamferBefore[2], out s_spChamferBefore[3]);
+        int before = (vertex + sp.Count - 1) % sp.Count, after = (vertex + 1) % sp.Count;
+        sp.GetSegmentControlPointsWorld(before, out s_spChamferBefore[0], out s_spChamferBefore[1], out s_spChamferBefore[2], out s_spChamferBefore[3]);
         sp.GetSegmentControlPointsWorld(vertex, out s_spChamferAfter[0], out s_spChamferAfter[1], out s_spChamferAfter[2], out s_spChamferAfter[3]);
         s_spChamferBank = sp.GetBankingAngle(vertex);
-        s_spChamferBankBefore = sp.GetBankingAngle(vertex - 1);
-        s_spChamferBankAfter = sp.GetBankingAngle(vertex + 1);
+        s_spChamferBankBefore = sp.GetBankingAngle(before);
+        s_spChamferBankAfter = sp.GetBankingAngle(after);
         // GetHandleSize is the world size of about 80 screen pixels at that point.
         s_spChamferUnitsPerPixel = HandleUtility.GetHandleSize(sp.GetWorldVertexPos(vertex)) / 80f;
 
@@ -949,6 +972,10 @@ static partial class GPEdit
         }
         bool moved = s_spDrag == SpDrag.VertexMove || s_spDrag == SpDrag.Extend || s_spDrag == SpDrag.Branch
             || s_spDrag == SpDrag.AnchorSlide || s_spDrag == SpDrag.Chamfer;
+        // An end vertex released next to its spline's other end: the merge is offered once the drag is over.
+        using var loopEndsScope = ListPool<(GreyPrimitive primitive, bool keepLast)>.Get(out var loopEnds);
+        if ((s_spDrag == SpDrag.VertexMove || s_spDrag == SpDrag.Extend) && s_sp != null && s_sp.Obj != null)
+            CollectLoopMergeEnds(loopEnds);
         GameObject branch = s_spDrag == SpDrag.Branch ? s_spBranch.gameObject : null;
         if (moved && s_sp != null && s_sp.Obj != null)
         {
@@ -974,6 +1001,7 @@ static partial class GPEdit
         GUIUtility.hotControl = 0;
         ResetSplineDrag();
         if (branch != null) Selection.activeGameObject = branch;
+        foreach (var end in loopEnds) OfferLoopMerge(end.primitive, end.keepLast);
     }
 
     static void ResetSplineDrag()
@@ -1075,7 +1103,7 @@ static partial class GPEdit
         {
             Vector3 vw = sp.GetWorldVertexPos(i);
             float hs = HandleUtility.GetHandleSize(vw) * 0.08f;
-            bool isEnd = i == 0 || i == sp.Count - 1;
+            bool isEnd = !sp.IsClosed && (i == 0 || i == sp.Count - 1);
 
             bool anchored = sp.IsAnchoredVertex(i);
             bool vertexSelected = IsSubSelected(target, SubKind.SplineVertex, i);
@@ -1173,7 +1201,7 @@ static partial class GPEdit
                 GPEditShared.DrawDot(s_sp.GetWorldVertexPos(SplineMirrorExtendVertex), GPEditShared.Create, 0.07f);
             return;
         }
-        // Legitimate filter: the middle vertex of an odd count is its own mirror.
+        // Legitimate filter: the middle vertex of an odd count, and a loop's first vertex, is its own mirror.
         if (s_spMirrorVertex < 0) return;
         switch (s_spDrag)
         {
@@ -1216,6 +1244,12 @@ abstract class GPSpline
     public abstract Object Obj { get; }
     public abstract int Count { get; }
     public abstract int SegmentCount { get; }
+    /// <summary>True while the spline is a loop: a last segment runs from the last vertex to the first, and it has no ends.</summary>
+    public abstract bool IsClosed { get; }
+    /// <summary>True when the two end vertices can be merged into one, closing the loop.</summary>
+    public abstract bool CanCloseLoop { get; }
+    /// <summary>True when a new last segment can join the last vertex to the first, closing the loop.</summary>
+    public abstract bool CanCloseWithSegment { get; }
     public abstract Vector3 MainAxisWorld { get; }
     /// <summary>Normal of the pipe main plane used by Local coordinates.</summary>
     public abstract Vector3 MovePlaneNormal { get; }
@@ -1238,8 +1272,16 @@ abstract class GPSpline
     /// <summary>Registers undo for other objects a vertex insert, delete or extend also changes.</summary>
     public virtual void RegisterDependentsUndo(string name) { }
 
+    /// <summary>Registers undo for the other objects closing or opening the loop changes: the objects sharing the spline and what their ends are linked to.</summary>
+    public abstract void RegisterLoopUndo(string name);
+
     /// <summary>True for a vertex whose position is owned by another object (a linked first or last vertex of a road or a pipe).</summary>
     public virtual bool IsAnchoredVertex(int i) => false;
+
+    /// <summary>Merges the last vertex into the first; <paramref name="keepLast"/> keeps the last vertex's values on the merged one.</summary>
+    public abstract void CloseLoop(bool keepLast);
+    public abstract void CloseLoopWithSegment();
+    public abstract void OpenLoop();
 
     public abstract void InsertVertex(int seg, float t);
     public abstract void ExtendFromEdge(int i, Vector3 localPos);
@@ -1258,6 +1300,8 @@ abstract class GPSpline
     public virtual void ResetBanking(int i) { }
     public virtual float GetWidthMultiplier(int i) => 1f;
     public virtual void SetWidthMultiplier(int i, float multiplier) { }
+    public virtual float GetSideOffset(int i) => 0f;
+    public virtual void SetSideOffset(int i, float offset) { }
     public virtual void ResetWidth(int i) { }
 }
 
@@ -1270,6 +1314,9 @@ sealed class GPSplinePipe : GPSpline
     public override Object Obj => _p;
     public override int Count => _p.Vertices.Count;
     public override int SegmentCount => _p.SegmentCount;
+    public override bool IsClosed => _p.IsClosed;
+    public override bool CanCloseLoop => _p.CanCloseLoop;
+    public override bool CanCloseWithSegment => _p.CanCloseWithSegment;
     public override Vector3 MainAxisWorld => _p.MainAxisWorld;
     // Pipe: orthogonal axis is sideways — perpendicular to both the main axis and world up.
     public override Vector3 MovePlaneNormal
@@ -1308,7 +1355,25 @@ sealed class GPSplinePipe : GPSpline
         }
     }
 
-    public override bool IsAnchoredVertex(int i) => (i == 0 && _p.IsAnchored(false)) || (i == _p.Vertices.Count - 1 && _p.IsAnchored(true));
+    public override void RegisterLoopUndo(string name)
+    {
+        using var sharedScope = ListPool<Greypipe>.Get(out var shared);
+        _p.GetSharedSplinePipes(shared);
+        shared.Add(_p);
+        foreach (var pipe in shared)
+        {
+            Undo.RegisterCompleteObjectUndo(pipe, name);
+            if (pipe.IsAnchored(false)) Undo.RegisterCompleteObjectUndo(pipe.AnchorSource(false), name);
+            if (pipe.IsAnchored(true)) Undo.RegisterCompleteObjectUndo(pipe.AnchorSource(true), name);
+        }
+    }
+
+    public override bool IsAnchoredVertex(int i) => !_p.IsClosed
+        && ((i == 0 && _p.IsAnchored(false)) || (i == _p.Vertices.Count - 1 && _p.IsAnchored(true)));
+
+    public override void CloseLoop(bool keepLast) => _p.CloseLoop(keepLast);
+    public override void CloseLoopWithSegment() => _p.CloseLoopWithSegment();
+    public override void OpenLoop() => _p.OpenLoop();
 
     public override void InsertVertex(int seg, float t) => _p.InsertVertex(seg, t);
     public override void ExtendFromEdge(int i, Vector3 localPos) => _p.ExtendFromEdge(i, localPos);
@@ -1353,6 +1418,9 @@ sealed class GPSplineRoad : GPSpline
     public override Object Obj => _r;
     public override int Count => _r.Vertices.Count;
     public override int SegmentCount => _r.SegmentCount;
+    public override bool IsClosed => _r.IsClosed;
+    public override bool CanCloseLoop => _r.CanCloseLoop;
+    public override bool CanCloseWithSegment => _r.CanCloseWithSegment;
     public override Vector3 MainAxisWorld => _r.MainAxisWorld;
     // Global road coordinates use world XZ/up; Local coordinates use the vertex tangent and bank.
     public override Vector3 MovePlaneNormal => Vector3.up;
@@ -1363,32 +1431,113 @@ sealed class GPSplineRoad : GPSpline
     public override void SetLocalVertexPos(int i, Vector3 local)
     { var v = _r.Vertices[i]; v.position = local; _r.Vertices[i] = v; }
     public override Vector3 GetHandleDirWorld(int i) => _r.GetVertexHandleDirWorld(i);
-    public override void SetHandleDirLocal(int i, Vector3 dir) => _r.SetVertexHandleDirLocal(i, dir);
+    public override void SetHandleDirLocal(int i, Vector3 dir)
+    {
+        _r.SetVertexHandleDirLocal(i, dir);
+        // A linked vertex's handle set by hand stops following the source road until it is reset.
+        SetAnchorOverridden(i, handle: true, overridden: true);
+    }
     public override float GetHandleLength(int i) => _r.Vertices[i].handleLength;
     public override void SetHandleLength(int i, float len) => _r.SetVertexHandleLength(i, len);
-    public override void ResetHandle(int i) => _r.ResetVertexHandle(i);
+    public override void ResetHandle(int i)
+    {
+        _r.ResetVertexHandle(i);
+        // A reset linked handle follows the source road's surface again.
+        SetAnchorOverridden(i, handle: true, overridden: false);
+    }
 
-    // Vertex count changes shift the ranges of the road's ledges and the anchors of its branches.
+    /// <summary>
+    /// Sets whether a linked vertex's handle (or banking) keeps its own value, on every road of the shared
+    /// spline that anchors that end. The anchor is stored on the anchoring roads.
+    /// </summary>
+    void SetAnchorOverridden(int i, bool handle, bool overridden)
+    {
+        // Legitimate filter: a free vertex follows no source road.
+        if (!IsAnchoredVertex(i)) return;
+        bool atEnd = i != 0;
+        SetAnchorOverridden(_r, atEnd, handle, overridden);
+        using var sharedScope = ListPool<Greyroad>.Get(out var shared);
+        _r.GetSharedSplineRoads(shared);
+        foreach (var road in shared) SetAnchorOverridden(road, atEnd, handle, overridden);
+    }
+
+    static void SetAnchorOverridden(Greyroad road, bool atEnd, bool handle, bool overridden)
+    {
+        // Legitimate filter: a road of the shared spline that does not anchor this end has no anchor to change.
+        if (!road.IsAnchored(atEnd)) return;
+        if ((handle ? road.IsAnchorHandleOverridden(atEnd) : road.IsAnchorBankingOverridden(atEnd)) == overridden) return;
+        Undo.RecordObject(road, overridden ? "Override Linked Vertex" : "Follow Linked Source");
+        if (handle) road.SetAnchorHandleOverridden(atEnd, overridden);
+        else road.SetAnchorBankingOverridden(atEnd, overridden);
+        EditorUtility.SetDirty(road);
+    }
+
+    // Vertex count changes shift the ranges of the road's ledges, the anchors of its branches, and the same
+    // for each road sharing its spline, together with that road's gaps.
     public override void RegisterDependentsUndo(string name)
     {
         using var roadsScope = ListPool<Greyroad>.Get(out var roads);
-        _r.GetLedges(roads);
+        using var sharedScope = ListPool<Greyroad>.Get(out var shared);
+        RegisterLinkedRoadsUndo(_r, roads, name);
+        _r.GetSharedSplineRoads(shared);
+        foreach (var road in shared)
+        {
+            Undo.RegisterCompleteObjectUndo(road, name);
+            RegisterLinkedRoadsUndo(road, roads, name);
+        }
+    }
+
+    static void RegisterLinkedRoadsUndo(Greyroad road, List<Greyroad> roads, string name)
+    {
+        road.GetLedges(roads);
         foreach (var ledge in roads) Undo.RegisterCompleteObjectUndo(ledge, name);
-        _r.GetBranches(roads);
+        road.GetBranches(roads);
         foreach (var branch in roads) Undo.RegisterCompleteObjectUndo(branch, name);
     }
 
-    public override bool IsAnchoredVertex(int i) => (i == 0 && _r.IsBranch) || (i == _r.Vertices.Count - 1 && _r.IsEndBranch);
+    public override void RegisterLoopUndo(string name)
+    {
+        using var sharedScope = ListPool<Greyroad>.Get(out var shared);
+        _r.GetSharedSplineRoads(shared);
+        shared.Add(_r);
+        foreach (var road in shared)
+        {
+            Undo.RegisterCompleteObjectUndo(road, name);
+            if (road.IsAnchored(false)) Undo.RegisterCompleteObjectUndo(road.AnchorSource(false), name);
+            if (road.IsAnchored(true)) Undo.RegisterCompleteObjectUndo(road.AnchorSource(true), name);
+        }
+    }
+
+    // A vertex anchored on a road that shares this spline is anchored here too: the anchor rewrites it on every rebuild.
+    public override bool IsAnchoredVertex(int i) => !_r.IsClosed && ((i == 0 && _r.IsAnchoredInSharedSpline(false))
+        || (i == _r.Vertices.Count - 1 && _r.IsAnchoredInSharedSpline(true)));
+
+    public override void CloseLoop(bool keepLast) => _r.CloseLoop(keepLast);
+    public override void CloseLoopWithSegment() => _r.CloseLoopWithSegment();
+    public override void OpenLoop() => _r.OpenLoop();
 
     public override void InsertVertex(int seg, float t) => _r.InsertVertex(seg, t);
     public override void ExtendFromEdge(int i, Vector3 localPos) => _r.ExtendFromEdge(i, localPos);
     public override bool RemoveVertex(int i) => _r.RemoveVertex(i);
     public override void RecenterPivot()
     {
+        // The pivots of the roads sharing this spline move with this road's. Their vertices are not
+        // recorded: an undo restores this road's, and its rebuild copies them to the others.
+        using var sharedScope = ListPool<Greyroad>.Get(out var shared);
         using var posesScope = ListPool<(Transform child, Pose pose)>.Get(out var childPoses);
+        _r.GetSharedSplineRoads(shared);
         GreyPrimitiveEditor.RecordChildWorldPoses(_r.transform, childPoses, "Recenter");
+        foreach (var road in shared)
+        {
+            Undo.RecordObject(road.transform, "Recenter");
+            GreyPrimitiveEditor.RecordChildWorldPoses(road.transform, childPoses, "Recenter");
+        }
+        // A sharing road parented under another one takes its pivot change from Greyroad.RecenterPivot.
+        childPoses.RemoveAll(entry => entry.child.TryGetComponent(out Greyroad road)
+            && (ReferenceEquals(road, _r) || shared.Contains(road)));
         _r.RecenterPivot();
         GreyPrimitiveEditor.RestoreChildWorldPoses(childPoses);
+        foreach (var road in shared) EditorUtility.SetDirty(road.transform);
     }
     public override void Rebuild() => _r.RebuildMesh();
 
@@ -1405,10 +1554,22 @@ sealed class GPSplineRoad : GPSpline
     public override void ComputeBankingAxis(int i, out Vector3 up, out Vector3 right)
         => _r.ComputeBankingHandleAxisWorld(i, out up, out right);
     public override float GetBankingAngle(int i) => _r.GetVertexBankingAngle(i);
-    public override void SetBankingAngle(int i, float rad) => _r.SetVertexBankingAngle(i, rad);
-    public override void ResetBanking(int i) => _r.ResetVertexBanking(i);
+    public override void SetBankingAngle(int i, float rad)
+    {
+        _r.SetVertexBankingAngle(i, rad);
+        // A linked vertex's banking set by hand stops following the source road until it is reset.
+        SetAnchorOverridden(i, handle: false, overridden: true);
+    }
+    public override void ResetBanking(int i)
+    {
+        _r.ResetVertexBanking(i);
+        // A reset linked banking follows the source road's up again.
+        SetAnchorOverridden(i, handle: false, overridden: false);
+    }
     public override float GetWidthMultiplier(int i) => _r.GetVertexWidthMultiplier(i);
     public override void SetWidthMultiplier(int i, float multiplier) => _r.SetVertexWidthMultiplier(i, multiplier);
+    public override float GetSideOffset(int i) => _r.GetVertexSideOffset(i);
+    public override void SetSideOffset(int i, float offset) => _r.SetVertexSideOffset(i, offset);
     public override void ResetWidth(int i) => _r.ResetVertexWidth(i);
 }
 #endif

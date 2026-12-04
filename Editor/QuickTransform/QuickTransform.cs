@@ -44,6 +44,8 @@ using UnityEngine;
 ///
 /// Quick Transform's controls come before Grey Primitive Edit Mode's: while a mode key is held or an
 /// operation runs, Edit Mode hovers and starts nothing, and Quick Transform's gizmos are drawn over its.
+/// While Edit Mode has faces, edges, corners or spline vertices selected, the box wraps those
+/// sub-objects and the controls act on them instead of the objects (QuickTransformSubObjects.cs).
 ///
 /// Toggle on/off via the Editools toolbar button.
 /// Configure per-project via a QuickTransformConfig ScriptableObject asset.
@@ -287,6 +289,7 @@ static partial class QuickTransform
             {
                 // Commit the drag — treat leaving the window as a normal release
                 CaptureDragForUndo();
+                if (s_subObjects) GPEdit.FinishSubSelectionTransform();
                 Undo.FlushUndoRecordObjects();
                 Undo.CollapseUndoOperations(undoGroup);
                 GUIUtility.hotControl = 0;
@@ -333,6 +336,10 @@ static partial class QuickTransform
         }
 
         Mode heldMode = GetHeldMode();
+
+        // Decided while idle; an operation keeps the targets it started with.
+        if (phase == Phase.Idle)
+            s_subObjects = heldMode != Mode.None && GPEdit.HasSubSelectionPoints();
 
         // Hide Unity's built-in gizmo when QuickTransform is active
         Tools.hidden = heldMode != Mode.None || phase != Phase.Idle;
@@ -477,9 +484,13 @@ static partial class QuickTransform
         }
 
         activeMode = heldMode;
-        dragTargets = selected;
-        SnapshotTransforms();
-        selectionPivot = ComputePivot();
+        if (s_subObjects) BeginSubObjectDrag();
+        else
+        {
+            dragTargets = selected;
+            SnapshotTransforms();
+            selectionPivot = ComputePivot();
+        }
 
         // Lock hover result
         ComputeBounds(dragTargets);
@@ -497,6 +508,7 @@ static partial class QuickTransform
                 startPositions = null;
                 startRotations = null;
                 startScales = null;
+                GPEdit.EndSubSelectionTransform();
                 return;
             }
         }
@@ -645,10 +657,14 @@ static partial class QuickTransform
         int axisIdx = face / 2;
         float sign = (face % 2 == 0) ? 1f : -1f;
 
+        // Sub-objects are measured from the points themselves, so points that share a plane across the
+        // axis stay on it at any factor.
+        float extent = s_subObjects ? s_subObjectExtents[axisIdx] : boundsExtents[axisIdx];
+
         scaleNormalWorld = boundsAxes[axisIdx] * sign;
         scaleSecondNormalWorld = axisIdx == 1 ? Vector3.zero : boundsAxes[2 - axisIdx];
-        Vector3 faceCenter = boundsCenter + scaleNormalWorld * boundsExtents[axisIdx];
-        scaleAnchorWorld   = boundsCenter - scaleNormalWorld * boundsExtents[axisIdx];
+        Vector3 faceCenter = boundsCenter + scaleNormalWorld * extent;
+        scaleAnchorWorld   = boundsCenter - scaleNormalWorld * extent;
 
         scaleStartFaceDist = Vector3.Dot(faceCenter - scaleAnchorWorld, scaleNormalWorld);
 
@@ -683,7 +699,8 @@ static partial class QuickTransform
                 undoGroup = Undo.GetCurrentGroup();
 
                 // Scale never duplicates: Shift is its second-axis modifier (Alt + Shift).
-                if (shiftHeldOnPress && !didDuplicate && activeMode != Mode.Scale)
+                // Sub-objects are never duplicated.
+                if (shiftHeldOnPress && !didDuplicate && activeMode != Mode.Scale && !s_subObjects)
                     DuplicateAndSwapTargets();
 
                 // The snapshot is taken at drag release via CaptureDragForUndo so Unity records
@@ -743,6 +760,7 @@ static partial class QuickTransform
         if ((e.type == EventType.MouseUp && e.button == dragButton) || ModeKeyReleased())
         {
             CaptureDragForUndo();
+            if (s_subObjects) GPEdit.FinishSubSelectionTransform();
             Undo.FlushUndoRecordObjects();
             Undo.CollapseUndoOperations(undoGroup);
             GUIUtility.hotControl = 0;
@@ -779,6 +797,7 @@ static partial class QuickTransform
             float delta = currentDist - moveNormalStartDist;
             for (int i = 0; i < dragTargets.Length; i++)
                 dragTargets[i].position = startPositions[i] + movePlaneNormal * delta;
+            if (s_subObjects) MoveSubObjects(movePlaneNormal * delta);
         }
         else
         {
@@ -786,6 +805,7 @@ static partial class QuickTransform
             Vector3 delta = hit - moveHitStart;
             for (int i = 0; i < dragTargets.Length; i++)
                 dragTargets[i].position = startPositions[i] + delta;
+            if (s_subObjects) MoveSubObjects(delta);
         }
     }
 
@@ -831,6 +851,7 @@ static partial class QuickTransform
             // "Quaternion To Matrix conversion failed" errors on undo.
             dragTargets[i].rotation = Quaternion.Normalize(rot * startRotations[i]);
         }
+        if (s_subObjects) RotateSubObjects(rot, rotatePivot);
     }
 
     static void ApplyScale(SceneView sv, Vector2 mousePos)
@@ -854,11 +875,13 @@ static partial class QuickTransform
         // Alt + Shift on an X or Z face: the other horizontal axis scales by the same factor.
         scaleBothHorizontal = symmetric && Event.current.shift && scaleSecondNormalWorld != Vector3.zero;
 
+        // Sub-objects scale down to zero: the points end on the anchor plane.
+        float minFactor = s_subObjects ? 0f : 0.01f;
         float factor;
         if (Mathf.Abs(faceDist) < 0.001f)
-            factor = Mathf.Max(1f + mouseDelta, 0.01f);
+            factor = Mathf.Max(1f + mouseDelta, minFactor);
         else
-            factor = Mathf.Max((faceDist + mouseDelta) / faceDist, 0.01f);
+            factor = Mathf.Max((faceDist + mouseDelta) / faceDist, minFactor);
 
         for (int i = 0; i < dragTargets.Length; i++)
         {
@@ -884,6 +907,13 @@ static partial class QuickTransform
 
             dragTargets[i].localScale = s;
             dragTargets[i].position = position;
+        }
+
+        if (s_subObjects)
+        {
+            // The points are set exactly, so the anchor needs no correction.
+            ScaleSubObjects(anchor, scaleNormalWorld, scaleBothHorizontal ? scaleSecondNormalWorld : Vector3.zero, factor);
+            return;
         }
 
         // ── Verify and correct: guarantee the anchor stays pixel-perfect ──
@@ -922,6 +952,7 @@ static partial class QuickTransform
             Vector3 offset = startPositions[i] - anchor;
             dragTargets[i].position = anchor + offset * factor;
         }
+        if (s_subObjects) ScaleSubObjectsUniform(anchor, factor);
     }
 
     /// <summary>True while Alt asks a scale drag to act around the bounds center instead of its anchor.</summary>
@@ -987,16 +1018,21 @@ static partial class QuickTransform
 
     static void ComputeBounds(Transform[] targets)
     {
-        // Inactive objects shouldn't contribute to the transform bounds. If the whole
-        // selection is inactive, fall back to the full set so the gizmo stays usable.
-        Transform[] bounded = FilterActive(targets);
-        if (bounded.Length == 0)
-            bounded = targets;
-
-        if (bounded.Length == 1)
-            ComputeOBB(bounded[0]);
+        if (s_subObjects)
+            ComputeSubObjectBounds();
         else
-            ComputeMultiOBB(bounded);
+        {
+            // Inactive objects shouldn't contribute to the transform bounds. If the whole
+            // selection is inactive, fall back to the full set so the gizmo stays usable.
+            Transform[] bounded = FilterActive(targets);
+            if (bounded.Length == 0)
+                bounded = targets;
+
+            if (bounded.Length == 1)
+                ComputeOBB(bounded[0]);
+            else
+                ComputeMultiOBB(bounded);
+        }
 
         for (int i = 0; i < 3; i++)
             boundsExtents[i] = Mathf.Max(boundsExtents[i], MinBoundsExtent);
@@ -1753,6 +1789,7 @@ static partial class QuickTransform
 
     static void ResetState()
     {
+        GPEdit.EndSubSelectionTransform();
         phase = Phase.Idle;
         activeMode = Mode.None;
         dragTargets = null;
@@ -2178,6 +2215,7 @@ static partial class QuickTransform
         AddSub(lines, "Outside");
         AddAct(lines, "LMB — drag on world XZ plane");
 
+        if (s_subObjects) return;
         AddSub(lines, "Any");
         AddAct(lines, "Shift + drag — duplicate then transform");
     }
@@ -2193,7 +2231,7 @@ static partial class QuickTransform
         AddAct(lines, "LMB — rotate around world Y (pivot = selection)");
         AddSub(lines, "Any");
         AddAct(lines, "Ctrl — snap to " + RotSnapAngle + "°");
-        AddAct(lines, "Shift + drag — duplicate then transform");
+        if (!s_subObjects) AddAct(lines, "Shift + drag — duplicate then transform");
     }
 
     static void AddScaleActions(

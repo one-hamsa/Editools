@@ -14,8 +14,9 @@ using UnityEngine;
 /// A road can be a ledge: it follows one edge of a source road over a range of the source's
 /// length and is rebuilt whenever the source is (see the Ledge link section). A road can also
 /// be a branch: its first vertex, its last vertex, or both, stay on other roads' splines (see the
-/// Branch anchor section).
+/// Branch anchor section). Clones share one spline (see the Shared spline section).
 /// Gaps hide the mesh over stretches of the path, with a cap on each side (see Gaps).
+/// A closed road is a loop: its last vertex connects back to its first and it has no ends (see Closed loop).
 /// The cross-section's corners can be offset from the box shape at both ends (see Corner offsets);
 /// Edit Mode sets them by dragging a ledge's edges.
 /// </summary>
@@ -48,6 +49,10 @@ public partial class Greyroad : GreyPrimitive
         [Tooltip("Local width multiplier relative to the road's base width. 1 = default.")]
         public float widthMultiplier;
 
+        [Tooltip("Sideways shift of the cross-section's centre from the spline along its width axis, in units of " +
+                 "the road's base width. Lets one edge move without the other. 0 = centred on the spline.")]
+        public float sideOffset;
+
         [Tooltip("Local height multiplier relative to the road's base height. 1 = default.")]
         public float heightMultiplier;
 
@@ -59,6 +64,12 @@ public partial class Greyroad : GreyPrimitive
     [SerializeField]
     [Tooltip("Ordered list of spline control points defining the road's path. Minimum 2.")]
     List<RoadVertex> _vertices = DefaultVertices();
+
+    [SerializeField]
+    [Tooltip("The path is a loop: a last segment runs from the last vertex back to the first, and the road has " +
+             "no ends, so no end caps and no linked ends. Needs at least 3 vertices. Set in Edit Mode by dragging " +
+             "one end vertex onto the other.")]
+    bool _closed;
 
     // ─── Road parameters ────────────────────────────────────────
 
@@ -251,9 +262,41 @@ public partial class Greyroad : GreyPrimitive
 
     [SerializeField]
     [HideInInspector]
+    [Tooltip("The linked first vertex's Bezier handle was set by hand: it keeps that direction instead of " +
+             "following the branch source's surface. MMB on the handle in Edit Mode makes it follow again.")]
+    bool _branchHandleOverridden;
+
+    [SerializeField]
+    [HideInInspector]
+    [Tooltip("The linked first vertex's banking was set by hand: it keeps that angle instead of following " +
+             "the branch source's up. MMB on the banking handle in Edit Mode makes it follow again.")]
+    bool _branchBankingOverridden;
+
+    [SerializeField]
+    [HideInInspector]
+    [Tooltip("The linked last vertex's Bezier handle was set by hand: it keeps that direction instead of " +
+             "following the end link source's surface. MMB on the handle in Edit Mode makes it follow again.")]
+    bool _endBranchHandleOverridden;
+
+    [SerializeField]
+    [HideInInspector]
+    [Tooltip("The linked last vertex's banking was set by hand: it keeps that angle instead of following " +
+             "the end link source's up. MMB on the banking handle in Edit Mode makes it follow again.")]
+    bool _endBranchBankingOverridden;
+
+    [SerializeField]
+    [HideInInspector]
     [Tooltip("Reverse index: roads with a vertex linked to this road (first or last). Those vertices " +
              "follow it whenever this road is rebuilt.")]
     List<Greyroad> _branches = new List<Greyroad>();
+
+    // ─── Shared spline ──────────────────────────────────────────
+
+    [SerializeField]
+    [HideInInspector]
+    [Tooltip("Roads that share this road's spline: all of them have the same vertices, each in its own local " +
+             "space, and a spline edit to one is copied to the others. Every road of the set lists all the others.")]
+    List<Greyroad> _sharedSplineRoads = new List<Greyroad>();
 
     // ─── Gaps ───────────────────────────────────────────────────
 
@@ -343,7 +386,83 @@ public partial class Greyroad : GreyPrimitive
 
     public bool[] ActiveFaces => _activeFaces;
 
-    public int SegmentCount => _vertices != null ? Mathf.Max(0, _vertices.Count - 1) : 0;
+    /// <summary>Bezier segments of the path. A closed road has one more: from the last vertex back to the first.</summary>
+    public int SegmentCount => _vertices == null ? 0 : IsClosed ? _vertices.Count : Mathf.Max(0, _vertices.Count - 1);
+
+    // ─── Closed loop ────────────────────────────────────────────
+
+    /// <summary>Fewest vertices a closed road has.</summary>
+    public const int MinClosedVertices = 3;
+
+    /// <summary>True while the road's own spline is a loop. A ledge follows its source instead (see <see cref="IsClosedPath"/>).</summary>
+    public bool IsClosed => _closed && !IsLedge && _vertices != null && _vertices.Count >= MinClosedVertices;
+
+    /// <summary>True while the path the mesh is built from is a loop: a closed road, or a ledge that covers the whole of a closed source.</summary>
+    public bool IsClosedPath => IsLedge
+        ? _ledgeSource.IsClosed && _ledgeEnd - _ledgeStart >= _ledgeSource.SegmentCount - k_LoopRangeTolerance
+        : IsClosed;
+
+    // A range this close to both ends of a closed source's path covers the whole loop.
+    const float k_LoopRangeTolerance = 1e-4f;
+
+    /// <summary>True when the road's two ends can be merged into a loop.</summary>
+    public bool CanCloseLoop => !_closed && !IsLedge && _vertices.Count > MinClosedVertices;
+
+    /// <summary>
+    /// Merges the last vertex into the first and makes the road a loop. The merged vertex keeps the first
+    /// vertex's values, or with <paramref name="keepLast"/> the last vertex's. Both ends are unlinked.
+    /// Path parameters keep their meaning: the last segment now ends on the first vertex. Rebuild afterwards.
+    /// </summary>
+    public void CloseLoop(bool keepLast)
+    {
+        if (!CanCloseLoop)
+        {
+            Debug.LogError($"[Greyroad] CloseLoop on '{name}': needs an open road with more than {MinClosedVertices} vertices, has {_vertices.Count}.", this);
+            return;
+        }
+        int last = _vertices.Count - 1;
+        if (keepLast) _vertices[0] = _vertices[last];
+        _vertices.RemoveAt(last);
+        _closed = true;
+        UnlinkAnchor(false);
+        UnlinkAnchor(true);
+    }
+
+    /// <summary>True when a new last segment can join the road's last vertex to its first.</summary>
+    public bool CanCloseWithSegment => !_closed && !IsLedge && _vertices.Count >= MinClosedVertices;
+
+    /// <summary>
+    /// Makes the road a loop and keeps every vertex: a new last segment runs from the last vertex to the
+    /// first. Both ends are unlinked. Rebuild afterwards.
+    /// </summary>
+    public void CloseLoopWithSegment()
+    {
+        if (!CanCloseWithSegment)
+        {
+            Debug.LogError($"[Greyroad] CloseLoopWithSegment on '{name}': needs an open road with at least {MinClosedVertices} vertices, has {_vertices.Count}.", this);
+            return;
+        }
+        _closed = true;
+        UnlinkAnchor(false);
+        UnlinkAnchor(true);
+    }
+
+    /// <summary>
+    /// Opens a closed road at its first vertex: the loop's last segment ends on a new last vertex, a copy of
+    /// the first. Path parameters keep their meaning. Rebuild afterwards.
+    /// </summary>
+    public void OpenLoop()
+    {
+        // Legitimate filter: an open road is already what the caller asks for.
+        if (!IsClosed) { _closed = false; return; }
+        int loop = SegmentCount;
+        _vertices.Add(_vertices[0]);
+        _closed = false;
+        ClampRangesToOpenPath(loop);
+    }
+
+    /// <summary>Vertex at a path vertex index: on a closed road the index one past the last vertex is the first vertex again.</summary>
+    RoadVertex PathVertex(int index) => _vertices[index % _vertices.Count];
 
     // ─── Corner offsets ─────────────────────────────────────────
 
@@ -373,55 +492,90 @@ public partial class Greyroad : GreyPrimitive
             _vertices = DefaultVertices();
         if (_activeFaces == null || _activeFaces.Length != 6)
             _activeFaces = DefaultActiveFaces();
+        RejoinSharedSpline();
         // A duplicated ledge or branch is not in its source's reverse index yet.
         if (IsLedge) _ledgeSource.AddLedge(this);
-        if (IsBranch)
+        // A closed road has no end to keep on another road.
+        bool closed = IsClosed;
+        if (IsBranch && !closed)
         {
             _branchSource.AddBranch(this);
-            AnchorVertex(0, _branchSource, _branchParam, _branchOffset);
+            AnchorVertex(_vertices, false);
         }
-        if (IsEndBranch)
+        if (IsEndBranch && !closed)
         {
             _endBranchSource.AddBranch(this);
-            AnchorVertex(_vertices.Count - 1, _endBranchSource, _endBranchParam, _endBranchOffset);
+            AnchorVertex(_vertices, true);
         }
+        if (!closed) AnchorSharedSplineVertices();
     }
 
     /// <summary>
-    /// Puts the first or last vertex on the source road's path and matches the source's surface
-    /// there, so the two meshes meet flush: the cross-section up follows the source's up (banking),
-    /// and the handle keeps only its direction within the source's surface plane.
+    /// Puts the first (<paramref name="atEnd"/> false) or last vertex of <paramref name="vertices"/> on the
+    /// source road's mesh and matches the source's surface there, so the two meshes meet flush: the handle
+    /// keeps only its direction within the source's surface plane and the cross-section up follows the
+    /// source's up (banking). A handle or banking set by hand (see <see cref="IsAnchorHandleOverridden"/>)
+    /// is kept. <paramref name="vertices"/> is this road's list or that of a road sharing its spline.
     /// </summary>
-    void AnchorVertex(int index, Greyroad source, float param, float offset)
+    void AnchorVertex(List<RoadVertex> vertices, bool atEnd)
     {
+        var source = AnchorSource(atEnd);
+        float param = atEnd ? _endBranchParam : _branchParam;
+        int index = atEnd ? vertices.Count - 1 : 0;
         Transform from = source.transform, to = transform;
-        var vertex = _vertices[index];
-        if (!source.GetPathFrameLocal(param, out Vector3 position, out _, out Vector3 sourceUp, out Vector3 sourceRight))
+        var vertex = vertices[index];
+        if (!source.GetSurfaceFrameLocal(param, GetAnchorOffset(atEnd), out Vector3 position, out _, out Vector3 sourceUp, out _))
         {
             // A degenerate source path has no surface to match; keep the vertex on its spline.
             vertex.position = to.InverseTransformPoint(from.TransformPoint(source.GetPathPointLocal(param)));
-            _vertices[index] = vertex;
+            vertices[index] = vertex;
             return;
         }
-        vertex.position = to.InverseTransformPoint(from.TransformPoint(position + sourceRight * offset));
+        vertex.position = to.InverseTransformPoint(from.TransformPoint(position));
         Vector3 up = to.InverseTransformVector(from.TransformVector(sourceUp)).normalized;
 
-        Vector3 handle = Vector3.ProjectOnPlane(vertex.handleRotation * Vector3.forward, up);
-        if (handle.sqrMagnitude < 1e-8f && _vertices.Count > 1)
+        Vector3 handle = vertex.handleRotation * Vector3.forward;
+        if (!IsAnchorHandleOverridden(atEnd))
         {
-            // The handle points along the road: away from the start, toward the end.
-            Vector3 along = index == 0 ? _vertices[1].position - vertex.position : vertex.position - _vertices[index - 1].position;
-            handle = Vector3.ProjectOnPlane(along, up);
+            handle = Vector3.ProjectOnPlane(handle, up);
+            if (handle.sqrMagnitude < 1e-8f && vertices.Count > 1)
+            {
+                // The handle points along the road: away from the start, toward the end.
+                Vector3 along = index == 0 ? vertices[1].position - vertex.position : vertex.position - vertices[index - 1].position;
+                handle = Vector3.ProjectOnPlane(along, up);
+            }
+            if (handle.sqrMagnitude > 1e-8f) vertex.handleRotation = Quaternion.LookRotation(handle.normalized, Vector3.up);
         }
-        if (handle.sqrMagnitude > 1e-8f)
+        // The source's up, rolled around a hand-set handle that leaves the source's surface plane.
+        Vector3 bankUp = Vector3.ProjectOnPlane(up, handle);
+        if (!IsAnchorBankingOverridden(atEnd) && handle.sqrMagnitude > 1e-8f && bankUp.sqrMagnitude > 1e-8f)
         {
             handle.Normalize();
-            vertex.handleRotation = Quaternion.LookRotation(handle, Vector3.up);
             Vector3 refUp = to.InverseTransformDirection(Vector3.up).normalized;
             ReferenceFrame(handle, refUp, out _, out Vector3 flatUp);
-            vertex.bankingAngle = Vector3.SignedAngle(flatUp, up, handle) * Mathf.Deg2Rad;
+            vertex.bankingAngle = Vector3.SignedAngle(flatUp, bankUp, handle) * Mathf.Deg2Rad;
         }
-        _vertices[index] = vertex;
+        vertices[index] = vertex;
+    }
+
+    /// <summary>
+    /// An end that another road of the shared spline anchors is anchored here the same way, so the
+    /// vertices this road copies to that road are the ones it keeps.
+    /// </summary>
+    void AnchorSharedSplineVertices()
+    {
+        for (int end = 0; end < 2; end++)
+        {
+            bool atEnd = end == 1;
+            if (IsAnchored(atEnd)) continue;
+            foreach (var road in _sharedSplineRoads)
+            {
+                // Legitimate filter: deleted roads are dropped when the vertices are next copied.
+                if (road == null || road == this || !road.IsAnchored(atEnd)) continue;
+                road.AnchorVertex(_vertices, atEnd);
+                break;
+            }
+        }
     }
 
     // Set while this road rebuilds its ledges and branches; ends reference cycles.
@@ -435,6 +589,7 @@ public partial class Greyroad : GreyPrimitive
         {
             RebuildDependents(_ledges, ledges: true);
             RebuildDependents(_branches, ledges: false);
+            CopySplineToSharedRoads();
         }
         finally
         {
@@ -458,6 +613,7 @@ public partial class Greyroad : GreyPrimitive
     protected override void ResetToDefaults()
     {
         _vertices    = DefaultVertices();
+        _closed      = false;
         _baseWidth   = 10f;
         _baseHeight  = 2f;
         _splineSmoothing = 0f;

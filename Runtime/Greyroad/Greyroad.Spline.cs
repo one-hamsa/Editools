@@ -38,22 +38,59 @@ public partial class Greyroad
     }
 
     /// <summary>
-    /// Local position, unit tangent, cross-section up and cross-section right of the mesh path at a
-    /// path parameter, the same values the mesh ring there is built from. False when the road has
-    /// no path to sample.
+    /// Local top-centre position, unit tangent, surface up and cross-section right of the road's mesh at
+    /// a path parameter (see <see cref="GetSurfaceFrameLocal"/>). False when the road has no path to sample.
     /// </summary>
     public bool GetPathFrameLocal(float param, out Vector3 position, out Vector3 tangent, out Vector3 up, out Vector3 right)
+        => GetSurfaceFrameLocal(param, 0f, out position, out tangent, out up, out right);
+
+    /// <summary>
+    /// Local point on the top face of the road's mesh at a path parameter, <paramref name="offset"/> local
+    /// units along the cross-section right from the centre, with the mesh's unit tangent, the face's up and
+    /// the cross-section right there. The box shape is used; corner offsets are not. False when the road
+    /// has no path to sample.
+    /// </summary>
+    public bool GetSurfaceFrameLocal(float param, float offset, out Vector3 point, out Vector3 tangent, out Vector3 up, out Vector3 right)
     {
-        var frames = BuildFrames(ComputeEffectiveDensity(), param, param);
+        RingFrame[] frames = BuildMeshFrames(ComputeEffectiveDensity());
         if (frames.Length == 0)
         {
-            position = tangent = up = right = default;
+            point = tangent = up = right = default;
             return false;
         }
-        position = frames[0].position;
-        tangent = frames[0].tangent;
-        up = frames[0].up;
-        right = frames[0].right;
+        if (frames.Length == 1)
+        {
+            point = frames[0].position + frames[0].right * offset;
+            tangent = frames[0].tangent;
+            up = frames[0].up;
+            right = frames[0].right;
+            return true;
+        }
+
+        // A ledge across a closed source's first vertex has the path parameters after that vertex one loop higher.
+        if (IsLedge && _ledgeSource.IsClosed)
+        {
+            float loop = _ledgeSource.SegmentCount, first = frames[0].param, last = frames[frames.Length - 1].param;
+            if (param < first && param + loop <= last + k_LoopRangeTolerance) param += loop;
+            else if (param > last && param - loop >= first - k_LoopRangeTolerance) param -= loop;
+        }
+
+        // The mesh is straight between two rings, so the point is blended from the rings around the
+        // parameter rather than taken from the spline, which bulges away from that strip.
+        int next = 1;
+        while (next < frames.Length - 1 && frames[next].param < param) next++;
+        RingFrame a = frames[next - 1], b = frames[next];
+        float span = b.param - a.param;
+        float t = span > 1e-6f ? Mathf.Clamp01((param - a.param) / span) : 0f;
+        Vector3 pointA = a.position + a.right * offset, pointB = b.position + b.right * offset;
+        point = Vector3.Lerp(pointA, pointB, t);
+        right = Vector3.Lerp(a.right, b.right, t).normalized;
+        tangent = pointB - pointA;
+        if (tangent.sqrMagnitude < 1e-12f) tangent = Vector3.Lerp(a.tangent, b.tangent, t);
+        tangent.Normalize();
+        up = Vector3.Cross(tangent, right);
+        if (up.sqrMagnitude < 1e-12f) up = Vector3.Lerp(a.up, b.up, t);
+        up.Normalize();
         return true;
     }
 
@@ -110,8 +147,10 @@ public partial class Greyroad
     public void ResetVertexHandle(int index)
     {
         Vector3 point = _vertices[index].position;
-        Vector3 before = index > 0 ? _vertices[index - 1].position : point;
-        Vector3 after = index + 1 < _vertices.Count ? _vertices[index + 1].position : point;
+        int count = _vertices.Count;
+        bool closed = IsClosed;
+        Vector3 before = index > 0 || closed ? _vertices[(index + count - 1) % count].position : point;
+        Vector3 after = index + 1 < count || closed ? _vertices[(index + 1) % count].position : point;
         GreySplineMath.AdaptiveHandle(before, point, after, out Vector3 direction,
             out float length);
         SetVertexHandleDirLocal(index, direction);
@@ -162,12 +201,26 @@ public partial class Greyroad
         _vertices[index] = v;
     }
 
-    public void ResetVertexWidth(int index) => SetVertexWidthMultiplier(index, 1f);
+    public float GetVertexSideOffset(int index) => _vertices[index].sideOffset;
+
+    public void SetVertexSideOffset(int index, float offset)
+    {
+        var v = _vertices[index];
+        v.sideOffset = offset;
+        _vertices[index] = v;
+    }
+
+    /// <summary>Sets a vertex back to the base width, centred on the spline.</summary>
+    public void ResetVertexWidth(int index)
+    {
+        SetVertexWidthMultiplier(index, 1f);
+        SetVertexSideOffset(index, 0f);
+    }
 
     /// <summary>
     /// World-space position of a Banking handle endpoint at a vertex. The two banking handles
     /// at each vertex sit perpendicular to the spline tangent, are tilted by the vertex's
-    /// bankingAngle, and extend baseWidth/2 in local units to either side.
+    /// bankingAngle, and sit on the cross-section's two width edges.
     /// </summary>
     public Vector3 GetBankingHandleWorld(int index, int side)
     {
@@ -175,9 +228,10 @@ public partial class Greyroad
         Vector3 vertexWorld = GetWorldVertexPosition(index);
         ComputeBankingHandleAxisWorld(index, out _, out Vector3 rightWorld);
         float halfW = _baseWidth * Mathf.Max(0.001f, _vertices[index].widthMultiplier) * 0.5f;
+        float centre = _baseWidth * _vertices[index].sideOffset;
         Vector3 localRight = transform.InverseTransformVector(rightWorld);
         float scale = localRight.magnitude > 1e-6f ? 1f / localRight.magnitude : 1f;
-        return vertexWorld + rightWorld * (halfW * scale * (side >= 0 ? 1f : -1f));
+        return vertexWorld + rightWorld * ((centre + halfW * (side >= 0 ? 1f : -1f)) * scale);
     }
 
     /// <summary>
@@ -188,20 +242,23 @@ public partial class Greyroad
     public void ComputeBankingHandleAxisWorld(int index, out Vector3 upWorld, out Vector3 rightWorld)
     {
         Vector3 tangentLocal;
+        // On a closed road every vertex has a segment on both sides.
+        bool closed = IsClosed;
         if (_vertices.Count < 2) tangentLocal = Vector3.forward;
-        else if (index == 0)
+        else if (index == 0 && !closed)
         {
             GetSegmentControlPoints(0, out Vector3 p0, out Vector3 p1, out Vector3 p2, out Vector3 p3);
             tangentLocal = GreySplineMath.BezierTangent(p0, p1, p2, p3, 0f);
         }
-        else if (index == _vertices.Count - 1)
+        else if (index == _vertices.Count - 1 && !closed)
         {
             GetSegmentControlPoints(index - 1, out Vector3 p0, out Vector3 p1, out Vector3 p2, out Vector3 p3);
             tangentLocal = GreySplineMath.BezierTangent(p0, p1, p2, p3, 1f);
         }
         else
         {
-            GetSegmentControlPoints(index - 1, out Vector3 a0, out Vector3 a1, out Vector3 a2, out Vector3 a3);
+            int before = (index + _vertices.Count - 1) % _vertices.Count;
+            GetSegmentControlPoints(before, out Vector3 a0, out Vector3 a1, out Vector3 a2, out Vector3 a3);
             GetSegmentControlPoints(index,     out Vector3 b0, out Vector3 b1, out Vector3 b2, out Vector3 b3);
             tangentLocal = (GreySplineMath.BezierTangent(a0, a1, a2, a3, 1f)
                           + GreySplineMath.BezierTangent(b0, b1, b2, b3, 0f)).normalized;
@@ -256,8 +313,20 @@ public partial class Greyroad
             worldUp = Vector3.right;
         Quaternion newWorldRot = Quaternion.LookRotation(worldMainAxis, worldUp);
 
+        Vector3 localPivot = transform.InverseTransformPoint(newWorldPivot);
+        Quaternion localRotation = Quaternion.Inverse(transform.rotation) * newWorldRot;
         transform.position = newWorldPivot;
         transform.rotation = newWorldRot;
+
+        // The roads sharing this spline get the remapped vertices on the next rebuild. Their pivots take
+        // the same change in their own local space, so their geometry stays put as well.
+        foreach (var road in _sharedSplineRoads)
+        {
+            // Legitimate filter: a deleted road stays in the list until the next rebuild drops it.
+            if (road == null || road == this) continue;
+            Transform shared = road.transform;
+            shared.SetPositionAndRotation(shared.TransformPoint(localPivot), shared.rotation * localRotation);
+        }
 
         for (int i = 0; i < _vertices.Count; i++)
         {
@@ -282,11 +351,11 @@ public partial class Greyroad
 
     public void InsertVertex(int segmentIndex, float t)
     {
-        if (segmentIndex < 0 || segmentIndex >= _vertices.Count - 1) return;
+        if (segmentIndex < 0 || segmentIndex >= SegmentCount) return;
         if (t <= 0.0001f || t >= 0.9999f) return; // An endpoint already has a vertex.
 
         var a = _vertices[segmentIndex];
-        var b = _vertices[segmentIndex + 1];
+        var b = PathVertex(segmentIndex + 1);
         GetSegmentControlPoints(segmentIndex, out Vector3 p0, out Vector3 p1, out Vector3 p2, out Vector3 p3);
         GreySplineMath.FitInsertedHandle(p0, p1, p2, p3, t,
             out Vector3 position, out Vector3 direction, out float length);
@@ -298,11 +367,12 @@ public partial class Greyroad
             handleRotation = Quaternion.LookRotation(localDirection.normalized, Vector3.up),
             handleLength = length,
             widthMultiplier = Mathf.Lerp(a.widthMultiplier, b.widthMultiplier, t),
+            sideOffset = Mathf.Lerp(a.sideOffset, b.sideOffset, t),
             heightMultiplier = Mathf.Lerp(a.heightMultiplier, b.heightMultiplier, t),
             bankingAngle = Mathf.LerpAngle(a.bankingAngle * Mathf.Rad2Deg,
                 b.bankingAngle * Mathf.Rad2Deg, t) * Mathf.Deg2Rad,
         });
-        ShiftDependentParams(p => ParamAfterInsert(p, segmentIndex, t));
+        ShiftDependentParams(p => ParamAfterInsert(p, segmentIndex, t), SegmentCount - 1);
     }
 
     public void ExtendFromEdge(int edgeIndex, Vector3 localPosition)
@@ -329,6 +399,7 @@ public partial class Greyroad
             handleRotation   = handleRot,
             handleLength     = handleLen,
             widthMultiplier  = edge.widthMultiplier,
+            sideOffset       = edge.sideOffset,
             heightMultiplier = edge.heightMultiplier,
             bankingAngle     = edge.bankingAngle,
         };
@@ -336,7 +407,7 @@ public partial class Greyroad
         if (edgeIndex == 0)
         {
             _vertices.Insert(0, newVert);
-            ShiftDependentParams(p => p + 1f);
+            ShiftDependentParams(p => p + 1f, SegmentCount - 1);
         }
         else
             _vertices.Add(newVert);
@@ -344,30 +415,90 @@ public partial class Greyroad
 
     public bool RemoveVertex(int index)
     {
-        if (_vertices.Count <= 2) return false;
+        bool closed = IsClosed;
+        if (_vertices.Count <= (closed ? MinClosedVertices : 2)) return false;
+        int segments = SegmentCount;
         _vertices.RemoveAt(index);
-        ShiftDependentParams(p => ParamAfterRemove(p, index));
+        if (closed && index == 0) ShiftDependentParams(p => ParamAfterRemoveFirstOfLoop(p, segments), segments);
+        else ShiftDependentParams(p => ParamAfterRemove(p, index), segments);
         return true;
     }
 
-    /// <summary>Keeps every ledge, branch and gap on the same stretch of road after a vertex was added or removed.</summary>
-    void ShiftDependentParams(Func<float, float> shift)
+    /// <summary>
+    /// Keeps every ledge, branch and gap on the same stretch of road after a vertex was added or removed.
+    /// <paramref name="previousSegmentCount"/> is the spline's segment count before the change.
+    /// </summary>
+    void ShiftDependentParams(Func<float, float> shift, int previousSegmentCount)
     {
-        for (int i = _gaps.Count - 1; i >= 0; i--)
+        ShiftLinkedParams(shift, SegmentCount, previousSegmentCount);
+        // The roads sharing this spline get the same vertex change on the next rebuild.
+        foreach (var road in _sharedSplineRoads)
         {
-            var gap = new Vector2(Mathf.Clamp(shift(_gaps[i].x), 0f, SegmentCount), Mathf.Clamp(shift(_gaps[i].y), 0f, SegmentCount));
-            if (gap.y - gap.x < MinGapSpan) _gaps.RemoveAt(i);
-            else _gaps[i] = gap;
+            // Legitimate filter: a deleted road stays in the list until the next rebuild drops it.
+            if (road == null || road == this) continue;
+            road.ShiftLinkedParams(shift, SegmentCount, previousSegmentCount);
         }
+    }
+
+    static readonly List<Vector2> s_shiftedGaps = new List<Vector2>(8);
+
+    /// <summary>
+    /// Shifts this road's gaps, ledge ranges and branch anchors; <paramref name="segmentCount"/> and
+    /// <paramref name="previousSegmentCount"/> are the spline's segment counts after and before the vertex change.
+    /// </summary>
+    void ShiftLinkedParams(Func<float, float> shift, int segmentCount, int previousSegmentCount)
+    {
+        bool closed = _closed;
+        if (closed)
+        {
+            // A gap's index can change: one that ran across the first vertex may not do so any more, and the other way round.
+            s_shiftedGaps.Clear();
+            s_shiftedGaps.AddRange(_gaps);
+            _gaps.Clear();
+            foreach (Vector2 gap in s_shiftedGaps)
+            {
+                ShiftLoopRange(shift, gap.x, gap.y, segmentCount, previousSegmentCount, out float start, out float end);
+                if (end - start >= MinGapSpan) InsertGap(start, end, segmentCount);
+            }
+        }
+        else
+            for (int i = _gaps.Count - 1; i >= 0; i--)
+            {
+                var gap = new Vector2(Mathf.Clamp(shift(_gaps[i].x), 0f, segmentCount), Mathf.Clamp(shift(_gaps[i].y), 0f, segmentCount));
+                if (gap.y - gap.x < MinGapSpan) _gaps.RemoveAt(i);
+                else _gaps[i] = gap;
+            }
         foreach (var ledge in _ledges)
-            if (ledge != null && ledge._ledgeSource == this)
-                ledge.SetLedgeRange(shift(ledge._ledgeStart), shift(ledge._ledgeEnd));
+        {
+            if (ledge == null || ledge._ledgeSource != this) continue;
+            if (closed)
+            {
+                ShiftLoopRange(shift, ledge._ledgeStart, ledge._ledgeEnd, segmentCount, previousSegmentCount, out float start, out float end);
+                ledge.SetLedgeRange(start, end, segmentCount, true);
+            }
+            else ledge.SetLedgeRange(shift(ledge._ledgeStart), shift(ledge._ledgeEnd), segmentCount, false);
+        }
         foreach (var branch in _branches)
         {
             if (branch == null) continue;
-            if (branch._branchSource == this) branch._branchParam = Mathf.Clamp(shift(branch._branchParam), 0f, SegmentCount);
-            if (branch._endBranchSource == this) branch._endBranchParam = Mathf.Clamp(shift(branch._endBranchParam), 0f, SegmentCount);
+            if (branch._branchSource == this) branch._branchParam = Mathf.Clamp(shift(branch._branchParam), 0f, segmentCount);
+            if (branch._endBranchSource == this) branch._endBranchParam = Mathf.Clamp(shift(branch._endBranchParam), 0f, segmentCount);
         }
+    }
+
+    /// <summary>
+    /// A range on a closed road after a vertex change. The range's end can lie past the path's end (it then
+    /// runs across the first vertex). <paramref name="count"/> and <paramref name="previousCount"/> are the
+    /// segment counts after and before the change. A range one loop long stays one loop long.
+    /// </summary>
+    static void ShiftLoopRange(Func<float, float> shift, float start, float end, int count, int previousCount,
+        out float newStart, out float newEnd)
+    {
+        bool whole = end - start >= previousCount - k_LoopRangeTolerance;
+        newStart = shift(Mathf.Min(start, previousCount));
+        newEnd = shift(end > previousCount ? end - previousCount : end);
+        if (whole) newEnd = newStart + count;
+        else if (newEnd < newStart) newEnd += count;
     }
 
     static float ParamAfterInsert(float param, int segment, float t)
@@ -386,6 +517,15 @@ public partial class Greyroad
         return index - 1 + (param - (index - 1)) * 0.5f;
     }
 
+    // A loop's first vertex is removed: its first and last segment (of segmentCount before the removal)
+    // merge into the new last segment, and every other segment moves down by one.
+    static float ParamAfterRemoveFirstOfLoop(float param, int segmentCount)
+    {
+        if (param >= segmentCount - 1) return segmentCount - 2 + (param - (segmentCount - 1)) * 0.5f;
+        if (param <= 1f) return segmentCount - 2 + 0.5f + param * 0.5f;
+        return param - 1f;
+    }
+
     // ─── Spline sampling ────────────────────────────────────────
 
     /// <summary>
@@ -400,20 +540,27 @@ public partial class Greyroad
         float lengthSubdivScale = 1f)
     {
         var samples = new List<SplineSample>(64);
-        int vertCount = _vertices.Count;
-        int segCount = vertCount - 1;
+        // Path vertices: a closed road's first vertex comes again after its last.
+        int segCount = SegmentCount;
+        int vertCount = segCount + 1;
         if (segCount < 1) return samples;
+        bool closed = IsClosed;
 
         // Per-vertex property values. Banking is unwrapped into a continuous degree sequence so
-        // the smoothing math sees no ±180° jumps.
-        var widthVals  = new float[vertCount];
+        // the smoothing math sees no ±180° jumps. The two width edges (in base-width units from the
+        // spline) are eased separately, so an edge left in place by a side offset stays in place.
+        var leftVals   = new float[vertCount];
+        var rightVals  = new float[vertCount];
         var heightVals = new float[vertCount];
         var bankVals   = new float[vertCount];
         for (int i = 0; i < vertCount; i++)
         {
-            widthVals[i]  = _vertices[i].widthMultiplier;
-            heightVals[i] = _vertices[i].heightMultiplier;
-            float deg = _vertices[i].bankingAngle * Mathf.Rad2Deg;
+            RoadVertex vertex = PathVertex(i);
+            float halfWidth = 0.5f * vertex.widthMultiplier;
+            leftVals[i]   = vertex.sideOffset - halfWidth;
+            rightVals[i]  = vertex.sideOffset + halfWidth;
+            heightVals[i] = vertex.heightMultiplier;
+            float deg = vertex.bankingAngle * Mathf.Rad2Deg;
             bankVals[i] = i == 0 ? deg : bankVals[i - 1] + Mathf.DeltaAngle(bankVals[i - 1], deg);
         }
 
@@ -489,14 +636,16 @@ public partial class Greyroad
         // Monotone (overshoot-free) tangents measured over arc length, scaled by Edge Smoothing,
         // so the twist eases evenly by distance regardless of bezier handle lengths.
         float smoothing = GetEffectiveEdgeSmoothing();
-        var widthTan  = new float[vertCount];
+        var leftTan   = new float[vertCount];
+        var rightTan  = new float[vertCount];
         var heightTan = new float[vertCount];
         var bankTan   = new float[vertCount];
         // The first and last vertex keep their full width slope, so a wider end runs straight out to a
         // sharp corner at the end cap instead of rounding off flat.
-        ComputeMonotoneTangents(widthVals,  vertexLen, widthTan,  smoothing, fullEndSlopes: true);
-        ComputeMonotoneTangents(heightVals, vertexLen, heightTan, smoothing);
-        ComputeMonotoneTangents(bankVals,   vertexLen, bankTan,   smoothing);
+        ComputeMonotoneTangents(leftVals,   vertexLen, leftTan,   smoothing, fullEndSlopes: true, closed: closed);
+        ComputeMonotoneTangents(rightVals,  vertexLen, rightTan,  smoothing, fullEndSlopes: true, closed: closed);
+        ComputeMonotoneTangents(heightVals, vertexLen, heightTan, smoothing, closed: closed);
+        ComputeMonotoneTangents(bankVals,   vertexLen, bankTan,   smoothing, closed: closed);
 
         float lengthMultiplier = Mathf.Max(0.1f, _lengthSubdivMultiplier) * GetManagerLengthMultiplier() * lengthSubdivScale;
         // Ring steps per world unit and per degree of turning. A draft keeps only the rings the bends need.
@@ -553,11 +702,14 @@ public partial class Greyroad
                 float t = Mathf.Clamp01(Mathf.Lerp(lutG[cursor], lutG[cursor + 1], frac) - seg);
                 Vector3 tangent = GreySplineMath.BezierTangent(ctrl0[seg], ctrl1[seg], ctrl2[seg], ctrl3[seg], t);
                 if (tangent.sqrMagnitude < 1e-8f) tangent = ctrl3[seg] - ctrl0[seg];
+                float leftEdge  = EvaluateHermite(leftVals[seg],  leftTan[seg],  leftVals[seg + 1],  leftTan[seg + 1],  u, segLen);
+                float rightEdge = EvaluateHermite(rightVals[seg], rightTan[seg], rightVals[seg + 1], rightTan[seg + 1], u, segLen);
                 samples.Add(new SplineSample
                 {
                     position = GreySplineMath.Bezier(ctrl0[seg], ctrl1[seg], ctrl2[seg], ctrl3[seg], t),
                     tangent = tangent,
-                    widthMul = EvaluateHermite(widthVals[seg], widthTan[seg], widthVals[seg + 1], widthTan[seg + 1], u, segLen),
+                    widthMul = rightEdge - leftEdge,
+                    sideOffset = _baseWidth * 0.5f * (leftEdge + rightEdge),
                     heightMul = EvaluateHermite(heightVals[seg], heightTan[seg], heightVals[seg + 1], heightTan[seg + 1], u, segLen),
                     bankingAngle = EvaluateHermite(bankVals[seg], bankTan[seg], bankVals[seg + 1], bankTan[seg + 1], u, segLen) * Mathf.Deg2Rad,
                     arcLen = target,
@@ -653,7 +805,8 @@ public partial class Greyroad
     /// in between is also overshoot-free.
     /// </summary>
     /// <param name="fullEndSlopes">Leaves the first and last tangent unscaled by smoothing.</param>
-    static void ComputeMonotoneTangents(float[] v, float[] x, float[] m, float smoothing, bool fullEndSlopes = false)
+    /// <param name="closed">The first and last control point are the same point of a loop and share one tangent.</param>
+    static void ComputeMonotoneTangents(float[] v, float[] x, float[] m, float smoothing, bool fullEndSlopes = false, bool closed = false)
     {
         int n = v.Length;
         if (n == 0) return;
@@ -667,19 +820,14 @@ public partial class Greyroad
             d[i] = dx > 1e-6f ? (v[i + 1] - v[i]) / dx : 0f;
         }
 
-        m[0]     = d[0];
-        m[n - 1] = d[n - 2];
-        for (int i = 1; i < n - 1; i++)
+        if (closed) m[0] = m[n - 1] = MonotoneTangent(d[n - 2], d[0], x[n - 1] - x[n - 2], x[1] - x[0]);
+        else
         {
-            float left = x[i] - x[i - 1], right = x[i + 1] - x[i];
-            if (d[i - 1] * d[i] <= 0f || left <= 1e-6f || right <= 1e-6f)
-                m[i] = 0f;
-            else
-            {
-                float w1 = 2f * right + left, w2 = right + 2f * left;
-                m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
-            }
+            m[0]     = d[0];
+            m[n - 1] = d[n - 2];
         }
+        for (int i = 1; i < n - 1; i++)
+            m[i] = MonotoneTangent(d[i - 1], d[i], x[i] - x[i - 1], x[i + 1] - x[i]);
 
         // Fritsch–Carlson clamp: keep each interval monotone so the value never bulges past a handle.
         for (int i = 0; i < n - 1; i++)
@@ -696,9 +844,21 @@ public partial class Greyroad
             }
         }
 
+        // The clamp works on each interval alone; the smaller of the two keeps both intervals at the loop's seam monotone.
+        if (closed) m[0] = m[n - 1] = Mathf.Abs(m[0]) < Mathf.Abs(m[n - 1]) ? m[0] : m[n - 1];
+
         float k = Mathf.Clamp01(smoothing);
-        int first = fullEndSlopes ? 1 : 0, last = fullEndSlopes ? n - 1 : n;
+        bool keepEnds = fullEndSlopes && !closed;
+        int first = keepEnds ? 1 : 0, last = keepEnds ? n - 1 : n;
         for (int i = first; i < last; i++) m[i] *= k;
+    }
+
+    /// <summary>Tangent at a control point from the secant slopes and lengths of the intervals before and after it.</summary>
+    static float MonotoneTangent(float slopeBefore, float slopeAfter, float left, float right)
+    {
+        if (slopeBefore * slopeAfter <= 0f || left <= 1e-6f || right <= 1e-6f) return 0f;
+        float w1 = 2f * right + left, w2 = right + 2f * left;
+        return (w1 + w2) / (w1 / slopeBefore + w2 / slopeAfter);
     }
 
     // ─── Spline queries ─────────────────────────────────────────
@@ -717,8 +877,10 @@ public partial class Greyroad
 
     public void GetSegmentControlPoints(int segmentIndex, out Vector3 p0, out Vector3 p1, out Vector3 p2, out Vector3 p3)
     {
+        // A closed road's last segment ends on its first vertex.
+        int next = (segmentIndex + 1) % _vertices.Count;
         var a = _vertices[segmentIndex];
-        var b = _vertices[segmentIndex + 1];
+        var b = _vertices[next];
         Vector3 aDir = a.handleRotation * Vector3.forward;
         Vector3 bDir = b.handleRotation * Vector3.forward;
         p0 = a.position;
@@ -729,20 +891,25 @@ public partial class Greyroad
         EnsureSmoothedSpline();
         float length = _smoothingLengths[segmentIndex];
         p1 = p0 + SmoothedHandleOffset(segmentIndex, length);
-        p2 = p3 - SmoothedHandleOffset(segmentIndex + 1, length);
+        p2 = p3 - SmoothedHandleOffset(next, length);
     }
 
     [NonSerialized] Vector3[] _smoothingPositions;
     [NonSerialized] Vector3[] _smoothingDerivatives;
     [NonSerialized] float[] _smoothingLengths;
+    [NonSerialized] bool _smoothingClosed;
+
+    // Times a closed path's knots are repeated before and after the ones the derivatives are read from.
+    const int k_SmoothingLoopTurns = 2;
 
     Vector3 SmoothedHandleOffset(int index, float segmentLength)
     {
         var vertex = _vertices[index];
         Vector3 authored = transform.TransformVector(GetVertexHandleDirLocal(index) * vertex.handleLength);
         Vector3 smooth = _smoothingDerivatives[index];
-        // A linked first or last vertex keeps its locked handle so the path meets the source road flush.
-        bool anchored = (index == 0 && IsBranch) || (index == _vertices.Count - 1 && IsEndBranch);
+        // A linked first or last vertex keeps its handle so the path meets the source road as anchored.
+        bool anchored = !IsClosed
+            && ((index == 0 && IsAnchoredInSharedSpline(false)) || (index == _vertices.Count - 1 && IsAnchoredInSharedSpline(true)));
         float amount = anchored ? 0f : Mathf.Clamp01(_splineSmoothing);
         Vector3 direction = authored.sqrMagnitude < 1e-12f ? smooth.normalized
             : smooth.sqrMagnitude < 1e-12f ? authored.normalized
@@ -754,24 +921,32 @@ public partial class Greyroad
     void EnsureSmoothedSpline()
     {
         int count = _vertices.Count;
-        bool changed = _smoothingPositions == null || _smoothingPositions.Length != count;
+        bool closed = IsClosed;
+        bool changed = _smoothingPositions == null || _smoothingPositions.Length != count || _smoothingClosed != closed;
         for (int i = 0; !changed && i < count; i++)
             changed = !_smoothingPositions[i].Equals(transform.TransformPoint(_vertices[i].position));
         if (!changed) return;
 
+        _smoothingClosed = closed;
         _smoothingPositions = new Vector3[count];
         _smoothingDerivatives = new Vector3[count];
-        _smoothingLengths = new float[count - 1];
-        var points = new Vector3[count];
-        var indices = new int[count];
+        _smoothingLengths = new float[closed ? count : count - 1];
+        for (int i = 0; i < count; i++) _smoothingPositions[i] = transform.TransformPoint(_vertices[i].position);
+        for (int i = 0; i < _smoothingLengths.Length; i++)
+            _smoothingLengths[i] = Vector3.Distance(_smoothingPositions[i], _smoothingPositions[(i + 1) % count]);
+
+        // A closed path runs its knots several times round, and the derivatives are read from the middle
+        // turn: there the curve has its neighbours on both sides of the first vertex, as a loop does.
+        int lead = closed ? count * k_SmoothingLoopTurns : 0;
+        int knotCount = closed ? count * (2 * k_SmoothingLoopTurns + 1) + 1 : count;
+        var points = new Vector3[knotCount];
+        var indices = new int[knotCount];
         int unique = 0;
-        for (int i = 0; i < count; i++)
+        for (int i = 0; i < knotCount; i++)
         {
-            Vector3 point = transform.TransformPoint(_vertices[i].position);
-            _smoothingPositions[i] = point;
+            Vector3 point = _smoothingPositions[i % count];
             if (unique == 0 || !point.Equals(points[unique - 1])) points[unique++] = point;
             indices[i] = unique - 1;
-            if (i > 0) _smoothingLengths[i - 1] = Vector3.Distance(_smoothingPositions[i - 1], point);
         }
         if (unique < 2) return; // Coincident knots describe no path to smooth.
 
@@ -791,7 +966,7 @@ public partial class Greyroad
         for (int i = unique - 2; i > 0; i--) second[i] -= upper[i] * second[i + 1];
         for (int i = 0; i < count; i++)
         {
-            int knot = indices[i];
+            int knot = indices[lead + i];
             if (knot < unique - 1)
             {
                 float span = spans[knot];

@@ -40,6 +40,13 @@ public class GreyPrimitiveEditor : Editor
         "Picking…",
         "Waiting for a Grey object click in the Scene View or Hierarchy. Esc cancels.");
 
+    static readonly GUIContent s_closedLoopLabel = new GUIContent(
+        "Closed Loop",
+        "The path is a loop: a last segment runs from the last vertex back to the first, with no ends, no end " +
+        "caps and no linked ends. Needs at least 3 vertices. Turning it on merges the two end vertices when " +
+        "they are in one place; turning it off opens the loop at its first vertex. In Edit Mode, dragging one " +
+        "end vertex onto the other asks to close the loop.");
+
     static readonly GUIContent s_rebuildLabel = new GUIContent(
         "Rebuild Mesh",
         "Regenerate this object's mesh and every Boolean Result that uses it.");
@@ -69,6 +76,16 @@ public class GreyPrimitiveEditor : Editor
     static readonly GUIContent s_unsharePipeLabel = new GUIContent(
         "Unlink",
         "Stop sharing the spline with the pipes this one was cloned with. Every pipe keeps its current shape.");
+
+    static readonly GUIContent s_cloneRoadLabel = new GUIContent(
+        "Clone",
+        "Create a second road in the same place that shares this road's spline: a spline edit to either road " +
+        "changes both. Each road keeps its own Transform, width, height, subdivisions, smoothing, texture mapping, " +
+        "faces, gaps, material, ledges and Boolean.");
+
+    static readonly GUIContent s_unshareRoadLabel = new GUIContent(
+        "Unlink",
+        "Stop sharing the spline with the roads this one was cloned with. Every road keeps its current shape.");
 
     static readonly GUIContent s_addLedgeLabel = new GUIContent(
         "Add Ledge",
@@ -129,12 +146,13 @@ public class GreyPrimitiveEditor : Editor
 
         serializedObject.Update();
         EditorGUI.BeginChangeCheck();
-        DrawPropertiesExcluding(serializedObject, "m_Script", "_booleanOperator", "_booleanCutMaterial");
+        DrawProperties(prim);
         DrawBooleanRow();
         bool changed = EditorGUI.EndChangeCheck();
         serializedObject.ApplyModifiedProperties();
 
         if (changed) RebuildAndSyncTargets();
+        if (targets.Length == 1 && (prim is Greypipe || (prim is Greyroad loopRoad && !loopRoad.IsLedge))) DrawClosedLoopRow(prim);
 
         EditorGUILayout.Space();
         using (new EditorGUILayout.HorizontalScope())
@@ -165,6 +183,9 @@ public class GreyPrimitiveEditor : Editor
             if (road.IsLedge) DrawLinkRow("Ledge of " + road.LedgeSource.name, s_unlinkRoadLabel, () => GPEdit.UnlinkLedge(road));
             if (road.IsBranch) DrawLinkRow("Start on " + road.BranchSource.name, s_unlinkRoadLabel, () => GPEdit.UnlinkBranch(road, false));
             if (road.IsEndBranch) DrawLinkRow("End on " + road.AnchorSource(true).name, s_unlinkRoadLabel, () => GPEdit.UnlinkBranch(road, true));
+            if (road.SharesSpline) DrawLinkRow(SharedSplineText(road), s_unshareRoadLabel, () => GPEdit.UnshareRoadSpline(road));
+            // A ledge's path follows its source road.
+            if (!road.IsLedge) DrawCloneRoadRow(road);
         }
 
         if (targets.Length == 1 && prim is Greypipe pipe)
@@ -173,6 +194,39 @@ public class GreyPrimitiveEditor : Editor
             if (pipe.IsAnchored(true)) DrawLinkRow("End on " + pipe.AnchorSource(true).name, s_unlinkPipeLabel, () => GPEdit.UnlinkPipeEnd(pipe, true));
             if (pipe.SharesSpline) DrawLinkRow(SharedSplineText(pipe), s_unsharePipeLabel, () => GPEdit.UnsharePipeSpline(pipe));
             DrawClonePipeRow(pipe);
+        }
+    }
+
+    /// <summary>
+    /// The serialized fields, without the ones that have a row of their own. The end caps of a closed pipe
+    /// are disabled: a loop has no ends.
+    /// </summary>
+    void DrawProperties(GreyPrimitive prim)
+    {
+        bool closedPipe = prim is Greypipe pipe && pipe.IsClosed;
+        SerializedProperty property = serializedObject.GetIterator();
+        for (bool enterChildren = true; property.NextVisible(enterChildren); enterChildren = false)
+        {
+            string name = property.name;
+            if (name == "m_Script" || name == "_booleanOperator" || name == "_booleanCutMaterial" || name == "_closed") continue;
+            using (new EditorGUI.DisabledScope(closedPipe && (name == "_startCap" || name == "_endCap")))
+                EditorGUILayout.PropertyField(property, true);
+        }
+    }
+
+    static void DrawClosedLoopRow(GreyPrimitive prim)
+    {
+        bool closed = GPEdit.IsSplineLoop(prim);
+        using (new EditorGUI.DisabledScope(!GPEdit.CanSetSplineLoop(prim)))
+        {
+            EditorGUI.BeginChangeCheck();
+            bool next = EditorGUILayout.Toggle(s_closedLoopLabel, closed);
+            // Closing or opening changes the vertex list, so this Inspector's layout ends here.
+            if (EditorGUI.EndChangeCheck())
+            {
+                GPEdit.SetSplineLoop(prim, next);
+                GUIUtility.ExitGUI();
+            }
         }
     }
 
@@ -191,6 +245,25 @@ public class GreyPrimitiveEditor : Editor
     {
         using var sharedScope = ListPool<Greypipe>.Get(out var shared);
         pipe.GetSharedSplinePipes(shared);
+        string text = "Shares spline with " + shared[0].name;
+        return shared.Count == 1 ? text : text + " and " + (shared.Count - 1) + " more";
+    }
+
+    static void DrawCloneRoadRow(Greyroad road)
+    {
+        EditorGUILayout.Space();
+        // The new road becomes the selection, so this Inspector's layout ends here.
+        if (GUILayout.Button(s_cloneRoadLabel))
+        {
+            GPEdit.CloneRoad(road);
+            GUIUtility.ExitGUI();
+        }
+    }
+
+    static string SharedSplineText(Greyroad road)
+    {
+        using var sharedScope = ListPool<Greyroad>.Get(out var shared);
+        road.GetSharedSplineRoads(shared);
         string text = "Shares spline with " + shared[0].name;
         return shared.Count == 1 ? text : text + " and " + (shared.Count - 1) + " more";
     }
@@ -404,36 +477,38 @@ public class GreyPrimitiveEditor : Editor
             {
                 if (p is Greybox gb && GreyPrimitiveSettings.AutoUpdatePivot)
                     RecenterGreyboxPivot(gb, rebuild: false);
-                RebuildMeshWithSharedSplinePipes(p);
+                RebuildMeshWithSharedSplines(p);
                 GreyBooleanOrchestrator.Sync(p);
                 // A road's or a pipe's rebuild above already re-baked the results that reference it.
                 if (!GreyBooleanOrchestrator.RebakesOnRebuild(p)) GreyBooleanOrchestrator.ReBakeFrom(p);
             }
     }
 
-    // Rebuilds a primitive. A pipe's rebuild also rebuilds the pipes sharing its spline whose vertices
-    // it changed; the Booleans those feed are re-baked here when a rebuild does not re-bake by itself.
-    static void RebuildMeshWithSharedSplinePipes(GreyPrimitive prim)
+    // Rebuilds a primitive. A pipe's or a road's rebuild also rebuilds the pipes or roads sharing its spline
+    // whose vertices it changed; the Booleans those feed are re-baked here when a rebuild does not re-bake by itself.
+    static void RebuildMeshWithSharedSplines(GreyPrimitive prim)
     {
-        if (!(prim is Greypipe pipe) || !pipe.SharesSpline || GreyBooleanOrchestrator.RebakesOnRebuild(prim))
-        {
-            prim.RebuildMesh();
-            return;
-        }
+        if (GreyBooleanOrchestrator.RebakesOnRebuild(prim)) prim.RebuildMesh();
+        else if (prim is Greypipe pipe && pipe.SharesSpline) RebuildAndReBakeSharedSpline(pipe, pipe.GetSharedSplinePipes);
+        else if (prim is Greyroad road && road.SharesSpline) RebuildAndReBakeSharedSpline(road, road.GetSharedSplineRoads);
+        else prim.RebuildMesh();
+    }
 
+    static void RebuildAndReBakeSharedSpline<T>(T prim, System.Action<List<T>> getShared) where T : GreyPrimitive
+    {
         using var rebuiltScope = ListPool<GreyPrimitive>.Get(out var rebuilt);
-        using var sharedScope = ListPool<Greypipe>.Get(out var shared);
+        using var sharedScope = ListPool<T>.Get(out var shared);
         System.Action<GreyPrimitive> record = rebuilt.Add;
         GreyPrimitive.Rebuilt += record;
         try
         {
-            pipe.RebuildMesh();
+            prim.RebuildMesh();
         }
         finally
         {
             GreyPrimitive.Rebuilt -= record;
         }
-        pipe.GetSharedSplinePipes(shared);
+        getShared(shared);
         foreach (var other in shared)
             if (rebuilt.Contains(other)) GreyBooleanOrchestrator.ReBakeFrom(other);
     }
@@ -445,7 +520,7 @@ public class GreyPrimitiveEditor : Editor
     {
         if (prim == null) return;
         GreyBooleanOrchestrator.DeferWhileControlHeld();
-        RebuildMeshWithSharedSplinePipes(prim);
+        RebuildMeshWithSharedSplines(prim);
         GreyBooleanOrchestrator.Sync(prim);       // reconcile prim's own boolean (a changed/cleared operator)
         // Re-bake any result that references prim, up the chain. A road's or a pipe's rebuild above already did.
         if (!GreyBooleanOrchestrator.RebakesOnRebuild(prim)) GreyBooleanOrchestrator.ReBakeFrom(prim);

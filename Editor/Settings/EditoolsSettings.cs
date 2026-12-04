@@ -158,6 +158,9 @@ sealed class EditoolsSettings : ScriptableSingleton<EditoolsSettings>
 	public bool greyBooleanSimplifyWhileDragging = true;
 	[Tooltip("Show the action hints in the Scene View while Grey Primitive Edit Mode is on.")]
 	public bool greyEditModeTooltips = true;
+	[Tooltip("In Grey Primitive Edit Mode, releasing a dragged end vertex of a Greyroad or Greypipe within this " +
+	         "distance (world units) of its other end asks to merge the two vertices and close the loop. 0 = never ask.")]
+	[Min(0f)] public float greyLoopMergeDistance = 0.3f;
 	[Tooltip("Local scale of new Greyboxes. The mesh is a unit cube, so 10 gives a 10x10x10 box.")]
 	public Vector3 greyboxDefaultScale = new Vector3(10f, 10f, 10f);
 	[FormerlySerializedAs("greyDefaultShadowCasting")]

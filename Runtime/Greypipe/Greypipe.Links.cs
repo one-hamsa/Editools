@@ -62,6 +62,11 @@ public partial class Greypipe
     /// <summary>Keeps the first or last vertex on <paramref name="source"/>'s spline at a path parameter and cross-section offset. Rebuild afterwards.</summary>
     public void LinkAnchor(bool atEnd, Greypipe source, float param, Vector2 offset)
     {
+        if (IsClosed)
+        {
+            Debug.LogError($"[Greypipe] LinkAnchor on '{name}': a closed pipe has no end to link.", this);
+            return;
+        }
         UnlinkAnchor(atEnd);
         if (atEnd)
         {
@@ -184,11 +189,18 @@ public partial class Greypipe
     {
         _vertices.Clear();
         _vertices.AddRange(source._vertices);
+        _closed = source._closed;
+        // A closed pipe has no end to keep on another pipe.
+        if (IsClosed)
+        {
+            UnlinkAnchor(false);
+            UnlinkAnchor(true);
+        }
     }
 
     bool HasSameVertices(Greypipe other)
     {
-        if (_vertices.Count != other._vertices.Count) return false;
+        if (_vertices.Count != other._vertices.Count || _closed != other._closed) return false;
         for (int i = 0; i < _vertices.Count; i++)
         {
             SplineVertex a = _vertices[i], b = other._vertices[i];

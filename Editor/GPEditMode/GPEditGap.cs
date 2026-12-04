@@ -63,7 +63,7 @@ static partial class GPEdit
             Vector2 gap = road.GetGap(i);
             for (int end = 0; end < 2; end++)
             {
-                Vector3 point = GapHandlePoint(frames, end == 0 ? gap.x : gap.y, out _);
+                Vector3 point = GapHandlePoint(frames, PathParam(road, end == 0 ? gap.x : gap.y), out _);
                 float d = Vector2.Distance(mouse, HandleUtility.WorldToGUIPoint(point));
                 if (d >= distance) continue;
                 distance = d;
@@ -72,6 +72,27 @@ static partial class GPEdit
             }
         }
         return best;
+    }
+
+    /// <summary>
+    /// A range end on a closed road can lie past the path's end, when the range runs across the first
+    /// vertex. Gives the path parameter of that spot on the path itself.
+    /// </summary>
+    static float PathParam(Greyroad road, float param)
+        => road.IsClosed && param > road.SegmentCount ? param - road.SegmentCount : param;
+
+    /// <summary>
+    /// Follows the cursor's path parameter round a closed road without the jump at its first vertex: of the
+    /// parameters one loop apart that all mean the cursor's spot, takes the one nearest
+    /// <paramref name="tracked"/>, at most one loop from <paramref name="anchor"/>. On an open road it is
+    /// <paramref name="param"/>.
+    /// </summary>
+    static float TrackRoadParam(Greyroad road, float tracked, float param, float anchor)
+    {
+        if (!road.IsClosed) return param;
+        float loop = road.SegmentCount;
+        float next = tracked + Mathf.Repeat(param - tracked + loop * 0.5f, loop) - loop * 0.5f;
+        return Mathf.Clamp(next, anchor - loop, anchor + loop);
     }
 
     /// <summary>Centre of the road's cross-section at a path parameter (where a gap's cap is) and the path direction there.</summary>
@@ -174,7 +195,7 @@ static partial class GPEdit
             DrawRoadGaps(s_gapRoad, s_gapFrames, moving || s_gapKind == GapPress.Remove ? s_gapIndex : -1,
                 s_gapKind == GapPress.MoveEnd);
             if (s_gapKind == GapPress.Create && s_gapDragged)
-                DrawPathRange(s_gapFrames, Mathf.Min(s_gapAnchorParam, s_gapParam), Mathf.Max(s_gapAnchorParam, s_gapParam), GPEditShared.Create);
+                DrawRoadRange(s_gapRoad, s_gapFrames, Mathf.Min(s_gapAnchorParam, s_gapParam), Mathf.Max(s_gapAnchorParam, s_gapParam), GPEditShared.Create);
         }
     }
 
@@ -186,12 +207,12 @@ static partial class GPEdit
         if (NearestOnPath(s_gapFrames, 0, mouse, out float param, out _) == float.MaxValue) return;
         if (s_gapKind == GapPress.Create)
         {
-            s_gapParam = param;
+            s_gapParam = TrackRoadParam(s_gapRoad, s_gapParam, param, s_gapAnchorParam);
             return;
         }
         // Legitimate filter: an undo during the drag can remove the gap.
         if (s_gapIndex >= s_gapRoad.GapCount) return;
-        s_gapRoad.SetGapEnd(s_gapIndex, s_gapKind == GapPress.MoveEnd, param);
+        s_gapIndex = s_gapRoad.SetGapEnd(s_gapIndex, s_gapKind == GapPress.MoveEnd, param);
         s_gapRoad.RebuildMesh();
     }
 
@@ -255,11 +276,11 @@ static partial class GPEdit
         for (int i = 0; i < road.GapCount; i++)
         {
             Vector2 gap = road.GetGap(i);
-            DrawPathRange(frames, gap.x, gap.y, GPEditShared.HandleInactive);
+            DrawRoadRange(road, frames, gap.x, gap.y, GPEditShared.HandleInactive);
             for (int end = 0; end < 2; end++)
             {
                 bool hot = i == hotGap && hotAtEnd == (end == 1);
-                Vector3 point = GapHandlePoint(frames, end == 0 ? gap.x : gap.y, out Vector3 tangent);
+                Vector3 point = GapHandlePoint(frames, PathParam(road, end == 0 ? gap.x : gap.y), out Vector3 tangent);
                 GPEditShared.DrawDot(point, hot ? GPEditShared.HandleHover : GPEditShared.HandleActive, hot ? 0.084f : 0.07f);
                 // The handle moves along the road; the arrow points into the gap.
                 if (hot) DrawCoordinates(point, end == 0 ? tangent : -tangent, Vector3.zero, -1);
@@ -267,8 +288,30 @@ static partial class GPEdit
         }
     }
 
+    /// <summary>
+    /// Draws a stretch of a road between two path parameters, as <see cref="DrawPathRange"/>. On a closed road
+    /// the stretch can run across the first vertex: <paramref name="to"/> then lies past the path's end, or
+    /// <paramref name="from"/> before its start.
+    /// </summary>
+    static void DrawRoadRange(Greyroad road, List<Greyroad.PathFrame> frames, float from, float to, Color color)
+    {
+        float loop = road.IsClosed ? road.SegmentCount : 0f;
+        if (loop > 0f && from < 0f)
+        {
+            from += loop;
+            to += loop;
+        }
+        if (loop <= 0f || to <= loop)
+        {
+            DrawPathRange(frames, from, to, color);
+            return;
+        }
+        DrawPathRange(frames, from, loop, color, lineAtTo: false);
+        DrawPathRange(frames, 0f, to - loop, color, lineAtFrom: false);
+    }
+
     /// <summary>Draws a stretch of a road between two path parameters: its centre line and both top edges, and a line across each end.</summary>
-    static void DrawPathRange(List<Greyroad.PathFrame> frames, float from, float to, Color color)
+    static void DrawPathRange(List<Greyroad.PathFrame> frames, float from, float to, Color color, bool lineAtFrom = true, bool lineAtTo = true)
     {
         if (frames.Count < 2) return; // road has no path
         var previousZ = Handles.zTest;
@@ -279,8 +322,8 @@ static partial class GPEdit
             int count = FillPathRange(frames, from, to, side);
             if (count >= 2) Handles.DrawAAPolyLine(side == 0 ? 5f : 2f, count, s_ldLine);
         }
-        Handles.DrawLine(PathRangePoint(frames, from, -1), PathRangePoint(frames, from, 1), 2f);
-        Handles.DrawLine(PathRangePoint(frames, to, -1), PathRangePoint(frames, to, 1), 2f);
+        if (lineAtFrom) Handles.DrawLine(PathRangePoint(frames, from, -1), PathRangePoint(frames, from, 1), 2f);
+        if (lineAtTo) Handles.DrawLine(PathRangePoint(frames, to, -1), PathRangePoint(frames, to, 1), 2f);
         Handles.zTest = previousZ;
     }
 

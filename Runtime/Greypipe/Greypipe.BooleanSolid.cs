@@ -173,15 +173,17 @@ public partial class Greypipe
     /// <summary>
     /// Closes the cells of one ring step at one of its two rings, where the pipe has no face of its own:
     /// between two steps that are both cut (a face between cells), and where the part of the pipe that
-    /// takes part in the CSG begins or ends (an internal cap).
+    /// takes part in the CSG begins or ends (an internal cap). On a closed pipe the last step and the first
+    /// are next to each other.
     /// </summary>
     static void AddCellRingFaces(in Shape shape, int step, int ringIndex, bool[] near, List<CsgSourcePatch> inside)
     {
+        int steps = shape.rings.Length - 1;
         // The pipe's own end face closes the cells there.
-        if (ringIndex == 0 || ringIndex == shape.rings.Length - 1) return;
+        if (!shape.loop && (ringIndex == 0 || ringIndex == steps)) return;
 
         bool atStepStart = ringIndex == step;
-        int neighbour = atStepStart ? step - 1 : step + 1;
+        int neighbour = ((atStepStart ? step - 1 : step + 1) + steps) % steps;
         bool neighbourCut = near == null || near[neighbour];
         var kind = neighbourCut ? CsgSourceKind.CellFace : CsgSourceKind.InternalCap;
         bool hollow = shape.StepIsHollow(step);

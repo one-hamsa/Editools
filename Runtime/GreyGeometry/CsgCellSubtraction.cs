@@ -52,6 +52,19 @@ sealed class CsgCell
         depthExceeded = CsgNode.s_depthExceeded;
     }
 
+    CsgCell(CsgCell cell, List<CsgPolygon> surface)
+    {
+        this.surface = surface;
+        min = cell.min;
+        max = cell.max;
+        depthExceeded = cell.depthExceeded;
+        _tree = cell._tree;
+        _corners = cell._corners;
+    }
+
+    /// <summary>The same closed cell with another surface, such as the part of its surface a <see cref="CsgCellSubtraction.Union"/> keeps.</summary>
+    public CsgCell WithSurface(List<CsgPolygon> newSurface) => new CsgCell(this, newSurface);
+
     /// <summary>True when the box from <paramref name="low"/> to <paramref name="high"/> reaches the cell's bounds.</summary>
     public bool Reaches(Vector3 low, Vector3 high) =>
         low.x <= max.x && high.x >= min.x && low.y <= max.y && high.y >= min.y && low.z <= max.z && high.z >= min.z;
@@ -178,6 +191,67 @@ static class CsgCellSubtraction
                     (pieces, clipped) = (clipped, pieces);
                 }
                 foreach (var piece in pieces) operatorFaces[op].Add(Flipped(piece));
+            }
+        }
+    }
+
+    /// <summary>
+    /// The surface of the union of several closed solids, each given as cells: fills <paramref name="kept"/>
+    /// with one list per solid and, in it, one list per cell: the parts of that cell's surface outside every
+    /// other solid. The cells of one solid do not clip each other. Where faces of two solids lie in one plane
+    /// facing the same way, the earlier solid keeps its face; faces that meet back to back both go. A solid
+    /// whose geometry hit the max BSP depth keeps its whole surface and clips nothing.
+    /// </summary>
+    public static void Union(List<List<CsgCell>> solids, List<List<List<CsgPolygon>>> kept)
+    {
+        var cells = new List<CsgCell>();
+        var cellSolid = new List<int>();
+        var cellKept = new List<List<CsgPolygon>>();
+        var solidClips = new bool[solids.Count];
+        for (int solid = 0; solid < solids.Count; solid++)
+        {
+            var keptOfSolid = new List<List<CsgPolygon>>(solids[solid].Count);
+            kept.Add(keptOfSolid);
+            bool depthExceeded = false;
+            foreach (var cell in solids[solid]) depthExceeded |= cell.depthExceeded;
+            if (depthExceeded)
+                Debug.LogError($"[GreyBoolean] A part's geometry hit the max BSP depth ({CsgNode.MaxDepth}): it is " +
+                               "too complex or degenerate. It is joined to the other parts without cutting them; simplify it.");
+            solidClips[solid] = !depthExceeded;
+            foreach (var cell in solids[solid])
+            {
+                var keptOfCell = new List<CsgPolygon>(cell.surface.Count);
+                keptOfSolid.Add(keptOfCell);
+                cells.Add(cell);
+                cellSolid.Add(solid);
+                cellKept.Add(keptOfCell);
+            }
+        }
+
+        var grid = new CellGrid(cells);
+        var scratch = new CsgNode.ClipScratch();
+        var near = new List<int>(64);
+        var pieces = new List<CsgPolygon>(64);
+        var clipped = new List<CsgPolygon>(64);
+        for (int index = 0; index < cells.Count; index++)
+        {
+            int solid = cellSolid[index];
+            foreach (var face in cells[index].surface)
+            {
+                pieces.Clear();
+                pieces.Add(face);
+                grid.FindCells(face, near);
+                for (int i = 0; i < near.Count && pieces.Count > 0; i++)
+                {
+                    int other = cellSolid[near[i]];
+                    if (other == solid || !solidClips[other]) continue;
+                    ClipPieces(cells[near[i]], false, pieces, clipped, scratch);
+                    (pieces, clipped) = (clipped, pieces);
+                    if (other > solid) continue;
+                    ClipPieces(cells[near[i]], true, pieces, clipped, scratch);
+                    (pieces, clipped) = (clipped, pieces);
+                }
+                cellKept[index].AddRange(pieces);
             }
         }
     }

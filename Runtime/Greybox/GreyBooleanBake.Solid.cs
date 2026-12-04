@@ -84,17 +84,20 @@ sealed partial class GreyBooleanBake
             if (!levels[i].cuts) continue;
             GreyPrimitive op = levels[i].op;
             bool last = i == levels.Count - 1;
-            // A pipe gives its solid in cells; any other Operator is one cell.
+            // A pipe gives its solid in cells, and so does a compound with a curved part; any other Operator is one cell.
             bool inCells = !op.IsBooleanSolid && op.HasSolidPatches;
             var opPolys = new List<CsgPolygon>();
+            var compoundCells = new List<CsgCell>();
             // The last Operator keeps its box faces, which the mesh pass rebuilds in their own frames. The
             // faces of an Operator before it are frozen to its cut level.
-            if (last) AddOperatorPolygons(opPolys, op, subject, inCells);
+            if (last) AddOperatorPolygons(opPolys, op, subject, inCells, compoundCells);
             else if (inCells) AddCurvedPolygons(opPolys, op, k_OperatorBodyTag, RegionAround(subject), null, true);
-            else AddMeshPolygons(opPolys, op, k_OperatorBodyTag);
+            else AddMeshPolygons(opPolys, op, k_OperatorBodyTag, compoundCells: compoundCells);
             if (opPolys.Count == 0) continue;
 
-            operators.Add(inCells ? CurvedOperatorCells(opPolys) : new List<CsgCell>(1) { new CsgCell(opPolys, opPolys) });
+            operators.Add(inCells ? CurvedCells(opPolys)
+                : compoundCells.Count > 0 ? compoundCells
+                : new List<CsgCell>(1) { new CsgCell(opPolys, opPolys) });
             frozenTags.Add(last ? 0 : k_CutLevelBase + innerLevels + i + 1);
         }
 
@@ -136,16 +139,16 @@ sealed partial class GreyBooleanBake
     }
 
     /// <summary>
-    /// The closed cells of a curved Operator whose polygons were added with the faces between its cells
+    /// The closed cells of a curved input whose polygons were added with the faces between its cells
     /// (see <see cref="AddCurvedPolygons"/>): one per <see cref="CsgSourcePatch.cell"/>. The faces between
-    /// cells only close a cell; every other polygon is a surface of the Operator.
+    /// cells only close a cell; every other polygon is a surface of the input.
     /// </summary>
-    List<CsgCell> CurvedOperatorCells(List<CsgPolygon> opPolys)
+    List<CsgCell> CurvedCells(List<CsgPolygon> polygons)
     {
         using var closedScope = DictionaryPool<int, List<CsgPolygon>>.Get(out var closedOfCell);
         using var surfaceScope = DictionaryPool<int, List<CsgPolygon>>.Get(out var surfaceOfCell);
         using var orderScope = ListPool<int>.Get(out var order);
-        foreach (var polygon in opPolys)
+        foreach (var polygon in polygons)
         {
             CsgSourcePatch patch = _sources[polygon.tag - k_SourceBase].patch;
             if (!closedOfCell.TryGetValue(patch.cell, out var closed))
@@ -189,9 +192,11 @@ sealed partial class GreyBooleanBake
     /// Adds the Operator of the host's last cut level. A curved Operator is cut down to the part near
     /// <paramref name="subjectForBounds"/>: CSG cost grows fast with the length of a road or a pipe.
     /// With <paramref name="perCell"/> a curved Operator given in cells keeps the faces that close each
-    /// cell (see <see cref="AddCurvedPolygons"/>).
+    /// cell (see <see cref="AddCurvedPolygons"/>). <paramref name="compoundCells"/>, when given, receives the
+    /// cells of a compound Operator that is joined cell by cell (see <see cref="AddCompoundPolygons"/>).
     /// </summary>
-    void AddOperatorPolygons(List<CsgPolygon> opPolys, GreyPrimitive op, GreyPrimitive subjectForBounds, bool perCell)
+    void AddOperatorPolygons(List<CsgPolygon> opPolys, GreyPrimitive op, GreyPrimitive subjectForBounds, bool perCell,
+        List<CsgCell> compoundCells = null)
     {
         if (op.IsBooleanSolid)
             AddResultPolygons(opPolys, op, keepSubjectFaceTags: false, bodyTag: k_OperatorBodyTag);
@@ -203,7 +208,7 @@ sealed partial class GreyBooleanBake
         else if (HasForm(op, GreyPrimitive.SolidForm.Parts))
         {
             _opPartLocal = new Vector3[op.SolidParts.Count][];
-            AddCompoundPolygons(opPolys, op, k_OperatorBodyTag, 0, _opPartLocal);
+            AddCompoundPolygons(opPolys, op, k_OperatorBodyTag, 0, _opPartLocal, compoundCells);
         }
         else if (op.HasSolidPatches)
             AddCurvedPolygons(opPolys, op, k_OperatorBodyTag, RegionAround(subjectForBounds), null, perCell);
@@ -248,9 +253,9 @@ sealed partial class GreyBooleanBake
     /// solid: only the ring steps of the input near any of the Operators are cut (closed off by internal
     /// caps), by each Operator in turn, and the rest of the input joins the result untouched. An input
     /// given in cells (<see cref="CsgSourcePatch.cell"/>) is cut piece by piece (see
-    /// <see cref="SplitIntoPieces"/>), so the planes of one cell never split the surface of another. An
-    /// inner Operator's faces are frozen to its cut level, exactly as <see cref="AddResultPolygons"/>
-    /// freezes them.
+    /// <see cref="SplitIntoPieces"/>), so the planes of one cell never split the surface of another. A
+    /// curved Operator is subtracted from each piece cell by cell, for the same reason. An inner
+    /// Operator's faces are frozen to its cut level, exactly as <see cref="AddResultPolygons"/> freezes them.
     /// </summary>
     CsgSolid ComputeCurvedChainSolid(GreyPrimitive input, List<Level> chain)
     {
@@ -262,21 +267,37 @@ sealed partial class GreyBooleanBake
         var subjectPolys = new List<CsgPolygon>();
         AddCurvedPolygons(subjectPolys, input, k_SubjectBodyTag, regions, untouched, true);
 
-        // The polygons of every level's Operator, in chain order; empty for a level without one.
+        // The polygons of every level's Operator, in chain order; empty for a level without one. A curved
+        // Operator also comes as its cells (null for any other Operator), and its surface leaves out the
+        // faces that only close a cell.
         var operators = new List<List<CsgPolygon>>(chain.Count);
+        var operatorCells = new List<List<CsgCell>>(chain.Count);
+        var operatorSurfaces = new List<List<CsgPolygon>>(chain.Count);
         for (int i = 0; i < chain.Count; i++)
         {
             var level = chain[i];
             var opPolys = new List<CsgPolygon>();
             operators.Add(opPolys);
+            operatorCells.Add(null);
+            operatorSurfaces.Add(opPolys);
             if (!level.cuts) continue;
-            if (i == chain.Count - 1) AddOperatorPolygons(opPolys, level.op, input, false);
-            else if (!level.op.IsBooleanSolid && level.op.HasSolidPatches)
-                AddCurvedPolygons(opPolys, level.op, k_OperatorBodyTag, RegionAround(input), null, false);
-            else AddMeshPolygons(opPolys, level.op, k_OperatorBodyTag);
+            bool inCells = !level.op.IsBooleanSolid && level.op.HasSolidPatches;
+            var compoundCells = new List<CsgCell>();
+            if (i == chain.Count - 1) AddOperatorPolygons(opPolys, level.op, input, inCells, compoundCells);
+            else if (inCells) AddCurvedPolygons(opPolys, level.op, k_OperatorBodyTag, RegionAround(input), null, true);
+            else AddMeshPolygons(opPolys, level.op, k_OperatorBodyTag, compoundCells: compoundCells);
+            // A compound's polygons are already its surface.
+            if (compoundCells.Count > 0) operatorCells[i] = compoundCells;
+            if (!inCells || opPolys.Count == 0) continue;
+
+            var cells = CurvedCells(opPolys);
+            var surface = new List<CsgPolygon>(opPolys.Count);
+            foreach (var cell in cells) surface.AddRange(cell.surface);
+            operatorCells[i] = cells;
+            operatorSurfaces[i] = surface;
         }
 
-        var pieces = SplitIntoPieces(subjectPolys, operators);
+        var pieces = SplitIntoPieces(subjectPolys, operatorSurfaces);
 
         for (int i = 0; i < chain.Count; i++)
         {
@@ -288,7 +309,8 @@ sealed partial class GreyBooleanBake
             if (opPolys.Count > 0)
             {
                 // Every piece is cut by the same Operator, so it is prepared once for all of them.
-                var cutter = new CsgCutter(opPolys);
+                var cells = operatorCells[i];
+                var cutter = cells == null ? new CsgCutter(opPolys) : null;
                 Bounds operatorBounds = PolygonBounds(opPolys);
                 for (int p = 0; p < pieces.Count; p++)
                 {
@@ -296,7 +318,9 @@ sealed partial class GreyBooleanBake
                     Bounds pieceBounds = PolygonBounds(pieces[p]);
                     // A piece the Operator's bounds do not reach stays as it is.
                     if (!pieceBounds.Intersects(operatorBounds)) continue;
-                    pieces[p] = cutter.SubtractFrom(pieces[p], pieceBounds);
+                    pieces[p] = cells != null
+                        ? SubtractCells(pieces[p], pieceBounds, cells)
+                        : cutter.SubtractFrom(pieces[p], pieceBounds);
                 }
             }
             if (own) continue;
@@ -312,6 +336,25 @@ sealed partial class GreyBooleanBake
                 if (Role(polygon.tag) != k_InternalCapRole) all.Add(polygon);
         all.AddRange(untouched);
         return new CsgSolid(all);
+    }
+
+    /// <summary>
+    /// A closed piece minus the cells of a curved Operator that reach it (see <see cref="CsgCellSubtraction"/>),
+    /// with the Operator's faces it leaves on the piece. The piece itself comes back when no cell reaches it.
+    /// </summary>
+    static List<CsgPolygon> SubtractCells(List<CsgPolygon> piece, Bounds pieceBounds, List<CsgCell> cells)
+    {
+        Vector3 low = pieceBounds.min, high = pieceBounds.max;
+        var near = new List<CsgCell>();
+        foreach (var cell in cells)
+            if (cell.Reaches(low, high)) near.Add(cell);
+        if (near.Count == 0) return piece;
+
+        var result = new List<CsgPolygon>(piece.Count);
+        var operatorFaces = new List<List<CsgPolygon>>(1);
+        CsgCellSubtraction.Subtract(piece, new List<List<CsgCell>>(1) { near }, result, operatorFaces);
+        result.AddRange(operatorFaces[0]);
+        return result;
     }
 
     // A cell face this close to the plane of an Operator face lies in it: ten times the CSG's own tolerance.
@@ -645,7 +688,8 @@ sealed partial class GreyBooleanBake
         return Mathf.Min(d1, d3) < Mathf.Min(d0, d2);
     }
 
-    void AddMeshPolygons(List<CsgPolygon> dst, GreyPrimitive src, int tag, int levelOffset = 0)
+    /// <param name="compoundCells">When given, receives the cells of a compound joined cell by cell (see <see cref="AddCompoundPolygons"/>).</param>
+    void AddMeshPolygons(List<CsgPolygon> dst, GreyPrimitive src, int tag, int levelOffset = 0, List<CsgCell> compoundCells = null)
     {
         // An input that is itself cut is read from its bake, whatever its type.
         if (src.IsBooleanSolid)
@@ -662,7 +706,7 @@ sealed partial class GreyBooleanBake
         }
         if (HasForm(src, GreyPrimitive.SolidForm.Parts))
         {
-            AddCompoundPolygons(dst, src, tag, levelOffset, partFrames: null);
+            AddCompoundPolygons(dst, src, tag, levelOffset, partFrames: null, compoundCells);
             return;
         }
         if (src.HasSolidPatches)
@@ -694,18 +738,35 @@ sealed partial class GreyBooleanBake
     /// Unions a compound's parts. With <paramref name="partFrames"/> (the compound is a direct input of
     /// the host), each Greybox part keeps per-face tags and its corners are stored at its part index so
     /// the mesh pass can rebuild its faces in their own frames; nested compounds and non-box parts use
-    /// the body <paramref name="tag"/>.
+    /// the body <paramref name="tag"/>. A compound with a curved part (a pipe or a road) is joined cell by
+    /// cell (<see cref="CsgCellSubtraction.Union"/>): one BSP over a bent part splits every wall polygon by
+    /// the planes of the others. Its cells, each with the surface the join keeps, then go to
+    /// <paramref name="cells"/> when given, so the compound can be cut by or from cell by cell too.
     /// </summary>
-    void AddCompoundPolygons(List<CsgPolygon> dst, GreyPrimitive compound, int tag, int levelOffset, Vector3[][] partFrames)
+    void AddCompoundPolygons(List<CsgPolygon> dst, GreyPrimitive compound, int tag, int levelOffset, Vector3[][] partFrames,
+        List<CsgCell> cells = null)
     {
-        var solid = new CsgSolid(new List<CsgPolygon>());
-        int partFaceBase = tag == k_SubjectBodyTag ? k_SubjectPartFaceBase : k_OperatorPartFaceBase;
         var parts = compound.SolidParts;
+        bool inCells = false;
+        foreach (var part in parts)
+            // Legitimate filter: deleted pieces no longer contribute to the input.
+            if (part != null && !part.IsBooleanSolid && part.HasSolidPatches) inCells = true;
+
+        var solid = new CsgSolid(new List<CsgPolygon>());
+        var partCells = inCells ? new List<List<CsgCell>>(parts.Count) : null;
+        int partFaceBase = tag == k_SubjectBodyTag ? k_SubjectPartFaceBase : k_OperatorPartFaceBase;
         for (int i = 0; i < parts.Count; i++)
         {
             var part = parts[i];
             if (part == null) continue; // Deleted pieces no longer contribute to the input.
             var polygons = new List<CsgPolygon>();
+            if (inCells && !part.IsBooleanSolid && part.HasSolidPatches)
+            {
+                AddCurvedPolygons(polygons, part, tag, null, null, true);
+                if (polygons.Count > 0) partCells.Add(CurvedCells(polygons));
+                if (tag == k_SubjectBodyTag) levelOffset += CutCount(part);
+                continue;
+            }
             if (HasForm(part, GreyPrimitive.SolidForm.Box) && !part.IsBooleanSolid)
             {
                 part.GetBoxSolid(out Vector3[] partCorners, out bool[] partVisibleFaces, out _);
@@ -722,10 +783,24 @@ sealed partial class GreyBooleanBake
             }
             else
                 AddMeshPolygons(polygons, part, tag, levelOffset);
-            solid = CsgSolid.Union(solid, new CsgSolid(polygons));
             if (tag == k_SubjectBodyTag) levelOffset += CutCount(part);
+            if (!inCells) solid = CsgSolid.Union(solid, new CsgSolid(polygons));
+            else if (polygons.Count > 0) partCells.Add(new List<CsgCell>(1) { new CsgCell(polygons, polygons) });
         }
-        dst.AddRange(solid.polygons);
+        if (!inCells)
+        {
+            dst.AddRange(solid.polygons);
+            return;
+        }
+
+        var kept = new List<List<List<CsgPolygon>>>(partCells.Count);
+        CsgCellSubtraction.Union(partCells, kept);
+        for (int p = 0; p < partCells.Count; p++)
+            for (int c = 0; c < partCells[p].Count; c++)
+            {
+                dst.AddRange(kept[p][c]);
+                cells?.Add(partCells[p][c].WithSurface(kept[p][c]));
+            }
     }
 
     bool ReversesWinding(Transform source)

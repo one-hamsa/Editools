@@ -11,6 +11,7 @@ public partial class Greyroad
         public Vector3 position;
         public Vector3 tangent;
         public float widthMul;
+        public float sideOffset; // shift of the cross-section's centre along its right axis, in local units
         public float heightMul;
         public float bankingAngle;
         public float arcLen; // cumulative distance along the spline, in local units
@@ -20,6 +21,7 @@ public partial class Greyroad
     /// <summary>
     /// Compact per-ring frame: position, tangent + rotated (right, up) basis already
     /// adjusted for the vertex's Banking angle. Cross-section is built in this basis.
+    /// position is the cross-section's centre: the spline point moved by the side offset.
     /// </summary>
     struct RingFrame
     {
@@ -68,10 +70,11 @@ public partial class Greyroad
 
         var pieces = new List<Piece>(HasGaps ? _gaps.Count + 1 : 1);
         CollectPieces(frames, density, pieces);
-        // The caps facing a gap are always shown.
+        // The caps facing a gap are always shown. A closed road has no other caps.
+        bool closed = IsClosedPath;
         foreach (var piece in pieces)
-            EmitPiece(piece.frames, wN, sN, piece.startsAtGap || _activeFaces[FaceStartCap],
-                piece.endsAtGap || _activeFaces[FaceEndCap], verts, norms, uvs, tris);
+            EmitPiece(piece.frames, wN, sN, !piece.loop && (piece.startsAtGap || (!closed && _activeFaces[FaceStartCap])),
+                !piece.loop && (piece.endsAtGap || (!closed && _activeFaces[FaceEndCap])), verts, norms, uvs, tris);
 
         mesh.Clear();
         mesh.SetVertices(verts);
@@ -86,6 +89,7 @@ public partial class Greyroad
     {
         public RingFrame[] frames;
         public bool startsAtGap, endsAtGap;
+        public bool loop; // the whole of a closed road: its last ring is its first, and it has no ends
     }
 
     /// <summary>
@@ -96,11 +100,17 @@ public partial class Greyroad
     {
         if (!HasGaps)
         {
-            pieces.Add(new Piece { frames = whole });
+            pieces.Add(new Piece { frames = whole, loop = IsClosedPath });
             return;
         }
-        float pieceStart = 0f, max = SegmentCount;
+        float max = SegmentCount;
         float fromArc = whole[0].arcLen, length = whole[whole.Length - 1].arcLen - fromArc;
+        // On a closed road the first vertex is an end of a stretch only where a gap lies on it.
+        bool closed = IsClosed;
+        // A gap across a closed road's first vertex is the last one stored and ends past the path's end: the first stretch starts where it ends.
+        float pieceStart = closed && _gaps[_gaps.Count - 1].y > max ? _gaps[_gaps.Count - 1].y - max : 0f;
+        bool gapAtStart = closed && (pieceStart > 0f || _gaps[0].x < MinGapSpan), gapAtEnd = closed && _gaps[_gaps.Count - 1].y > max - MinGapSpan;
+        bool hasFirst = false, hasLast = false;
         for (int i = 0; i <= _gaps.Count; i++)
         {
             float pieceEnd = i < _gaps.Count ? _gaps[i].x : max;
@@ -110,11 +120,34 @@ public partial class Greyroad
                 if (frames.Length >= 2)
                 {
                     ApplyCornerOffsets(frames, fromArc, length);
-                    pieces.Add(new Piece { frames = frames, startsAtGap = pieceStart > 0f, endsAtGap = pieceEnd < max });
+                    pieces.Add(new Piece { frames = frames, startsAtGap = pieceStart > 0f || gapAtEnd, endsAtGap = pieceEnd < max || gapAtStart });
+                    hasFirst |= pieceStart <= 0f;
+                    hasLast |= pieceEnd >= max;
                 }
             }
             if (i < _gaps.Count) pieceStart = _gaps[i].y;
         }
+        if (closed && !gapAtStart && !gapAtEnd && hasFirst && hasLast && pieces.Count >= 2) JoinPiecesAtLoopSeam(pieces, length);
+    }
+
+    /// <summary>
+    /// Joins a closed road's last stretch (which ends on the first vertex) and its first stretch (which starts
+    /// there) into one, in path order. The last stretch's path lengths go one loop length down, so the texture
+    /// runs on across the first vertex.
+    /// </summary>
+    static void JoinPiecesAtLoopSeam(List<Piece> pieces, float loopLength)
+    {
+        Piece first = pieces[0], last = pieces[pieces.Count - 1];
+        var frames = new RingFrame[last.frames.Length + first.frames.Length - 1];
+        for (int i = 0; i < last.frames.Length; i++)
+        {
+            frames[i] = last.frames[i];
+            frames[i].arcLen -= loopLength;
+        }
+        // The first stretch's first ring is the last stretch's last ring.
+        Array.Copy(first.frames, 1, frames, last.frames.Length, first.frames.Length - 1);
+        pieces[0] = new Piece { frames = frames, startsAtGap = last.startsAtGap, endsAtGap = first.endsAtGap };
+        pieces.RemoveAt(pieces.Count - 1);
     }
 
     /// <summary>The four corners of a ring's cross-section in local space, with the corner offsets.</summary>
@@ -147,8 +180,14 @@ public partial class Greyroad
         RingFrame[] frames = IsLedge ? BuildLedgeFrames(draft, ringSpacing)
             : BuildFrames(density, 0f, SegmentCount, draft, ringSpacing);
         int last = frames.Length - 1;
+        _uvLoopFit = 1f;
         // Legitimate filter: a degenerate path has no rings to offset.
         if (last < 1) return frames;
+        if (IsClosedPath)
+        {
+            float repeats = Mathf.Abs((frames[last].arcLen - frames[0].arcLen) * (IsLedge ? 1f : _uvPathLengthScale) * _uvVMultiplier);
+            if (repeats > 1e-6f) _uvLoopFit = Mathf.Max(1f, Mathf.Round(repeats)) / repeats;
+        }
         ApplyCornerOffsets(frames, frames[0].arcLen, frames[last].arcLen - frames[0].arcLen);
         return frames;
     }
@@ -186,6 +225,69 @@ public partial class Greyroad
         var frames = new RingFrame[samples.Count];
         Vector3 refUp = transform.InverseTransformDirection(Vector3.up).normalized;
         ComputeRingFrames(samples, frames, refUp);
+        CloseLoopSeam(frames, density, from, to);
+        return frames;
+    }
+
+    /// <summary>
+    /// The ring at the end of a closed road's path takes the cross-section of the ring at its start, so the
+    /// two are exactly the same and the mesh and the Boolean solid have no gap there.
+    /// </summary>
+    void CloseLoopSeam(RingFrame[] frames, float density, float from, float to)
+    {
+        int last = frames.Length - 1;
+        // Legitimate filter: only a range that reaches the end of a closed path holds that ring.
+        if (!IsClosed || last < 0 || to < SegmentCount - k_LoopRangeTolerance) return;
+        RingFrame start = frames[0];
+        if (from > k_LoopRangeTolerance)
+        {
+            RingFrame[] first = BuildFrames(density, 0f, 0f);
+            // Legitimate filter: a degenerate path has no first ring.
+            if (first.Length == 0) return;
+            start = first[0];
+        }
+        CopySection(start, ref frames[last]);
+    }
+
+    /// <summary>Gives a ring the place and cross-section of another; its path length and path parameter stay.</summary>
+    static void CopySection(in RingFrame from, ref RingFrame to)
+    {
+        to.position = from.position;
+        to.tangent = from.tangent;
+        to.right = from.right;
+        to.up = from.up;
+        to.halfWidth = from.halfWidth;
+        to.halfHeight = from.halfHeight;
+    }
+
+    /// <summary>
+    /// Ring frames between two path parameters, as <see cref="BuildFrames"/>. On a closed road
+    /// <paramref name="to"/> can lie up to one loop past the path's end: the range then runs on across the
+    /// first vertex, and the rings after it carry path parameters and path lengths one loop higher. A range
+    /// one loop long ends on its first ring.
+    /// </summary>
+    RingFrame[] BuildFramesAcrossLoop(float density, float from, float to, bool draft, float ringSpacing, float lengthSubdivScale)
+    {
+        float loop = SegmentCount;
+        if (!IsClosed || to <= loop + k_LoopRangeTolerance)
+            return BuildFrames(density, from, Mathf.Min(to, loop), draft, ringSpacing, lengthSubdivScale);
+
+        RingFrame[] before = BuildFrames(density, from, loop, draft, ringSpacing, lengthSubdivScale);
+        RingFrame[] after = BuildFrames(density, 0f, Mathf.Min(to - loop, loop), draft, ringSpacing, lengthSubdivScale);
+        // Legitimate filter: a degenerate path has no rings to join.
+        if (before.Length == 0 || after.Length == 0) return before;
+        // The first ring after the first vertex is the last ring before it.
+        float loopLength = before[before.Length - 1].arcLen - after[0].arcLen;
+        var frames = new RingFrame[before.Length + after.Length - 1];
+        Array.Copy(before, frames, before.Length);
+        for (int i = 1; i < after.Length; i++)
+        {
+            RingFrame f = after[i];
+            f.arcLen += loopLength;
+            f.param += loop;
+            frames[before.Length - 1 + i] = f;
+        }
+        if (to - from >= loop - k_LoopRangeTolerance) CopySection(frames[0], ref frames[frames.Length - 1]);
         return frames;
     }
 
@@ -198,7 +300,7 @@ public partial class Greyroad
     RingFrame[] BuildLedgeFrames(bool draft = false, float ringSpacing = 0f)
     {
         var source = _ledgeSource;
-        var frames = source.BuildFrames(source.ComputeEffectiveDensity(), _ledgeStart, _ledgeEnd, draft, ringSpacing,
+        var frames = source.BuildFramesAcrossLoop(source.ComputeEffectiveDensity(), _ledgeStart, _ledgeEnd, draft, ringSpacing,
             Mathf.Max(0.1f, _lengthSubdivMultiplier));
         Transform from = source.transform, to = transform;
         Vector3 refUp = from.InverseTransformDirection(Vector3.up).normalized;
@@ -296,8 +398,10 @@ public partial class Greyroad
     /// </summary>
     void BakeLedgePath()
     {
+        bool closedPath = IsClosedPath;
         RingFrame[] frames = BuildLedgeFrames();
         int last = frames.Length - 1;
+        _closed = false;
         // Legitimate filter: a degenerate path has nothing to keep.
         if (last < 1) return;
 
@@ -345,10 +449,21 @@ public partial class Greyroad
         _perFaceUv = true;
         _uvPathLengthScale = ownLength > 1e-6f ? (frames[last].arcLen - frames[0].arcLen) / ownLength : 1f;
         _uvPathLengthOffset = frames[0].arcLen;
+
+        // A ledge round the whole of a closed road stays a loop: its last vertex is its first.
+        if (closedPath && _vertices.Count > MinClosedVertices)
+        {
+            _vertices.RemoveAt(_vertices.Count - 1);
+            _closed = true;
+        }
     }
 
+    // Scale on the path length that makes the V texture coordinate repeat a whole number of times round a
+    // closed path, so the texture has no seam; 1 on an open path. Set by BuildMeshFrames.
+    [NonSerialized] float _uvLoopFit = 1f;
+
     /// <summary>Path length the V texture coordinate is computed from, for a ring at <paramref name="arcLen"/>.</summary>
-    float UvPathLength(float arcLen) => IsLedge ? arcLen : arcLen * _uvPathLengthScale + _uvPathLengthOffset;
+    float UvPathLength(float arcLen) => IsLedge ? arcLen * _uvLoopFit : arcLen * _uvPathLengthScale * _uvLoopFit + _uvPathLengthOffset;
 
     /// <summary>One cross-section of the path the mesh is built from, in world space.</summary>
     public struct PathFrame
@@ -410,7 +525,7 @@ public partial class Greyroad
                 up    = q * up;
             }
 
-            frames[ring].position   = s.position;
+            frames[ring].position   = s.position + right * s.sideOffset;
             frames[ring].tangent    = forward;
             frames[ring].right      = right;
             frames[ring].up         = up;
@@ -583,7 +698,7 @@ public partial class Greyroad
     void OnDrawGizmosSelected()
     {
         if (_vertices == null || _vertices.Count < 2) return;
-        int segCount = _vertices.Count - 1;
+        int segCount = SegmentCount;
         Gizmos.color = new Color(1f, 0.18f, 0.1f, 1f);
         float worldScale = Mathf.Abs(transform.lossyScale.x);
         float markerSize = Mathf.Max(0.25f, _baseWidth * 0.12f) * (worldScale > 0.0001f ? worldScale : 1f);
@@ -604,8 +719,10 @@ public partial class Greyroad
                 if (curvature < 1e-6f) continue;
 
                 float radius = 1f / curvature;
-                float wMul = Mathf.Lerp(_vertices[seg].widthMultiplier, _vertices[seg + 1].widthMultiplier, t);
-                float halfW = _baseWidth * 0.5f * Mathf.Max(0.001f, wMul);
+                float wMul = Mathf.Lerp(_vertices[seg].widthMultiplier, PathVertex(seg + 1).widthMultiplier, t);
+                float offset = Mathf.Lerp(_vertices[seg].sideOffset, PathVertex(seg + 1).sideOffset, t);
+                // Distance from the spline to the farther width edge.
+                float halfW = _baseWidth * (0.5f * Mathf.Max(0.001f, wMul) + Mathf.Abs(offset));
                 if (radius < halfW)
                 {
                     Vector3 world = transform.TransformPoint(GreySplineMath.Bezier(p0, p1, p2, p3, t));

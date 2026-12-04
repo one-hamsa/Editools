@@ -63,8 +63,11 @@ public partial class Greypipe
     public void ResetVertexHandle(int index)
     {
         Vector3 point = _vertices[index].position;
-        Vector3 before = index > 0 ? _vertices[index - 1].position : point;
-        Vector3 after = index + 1 < _vertices.Count ? _vertices[index + 1].position : point;
+        int count = _vertices.Count;
+        // On a closed pipe every vertex has a neighbour on both sides.
+        bool closed = IsClosed;
+        Vector3 before = closed ? _vertices[(index + count - 1) % count].position : index > 0 ? _vertices[index - 1].position : point;
+        Vector3 after = closed ? _vertices[(index + 1) % count].position : index + 1 < count ? _vertices[index + 1].position : point;
         GreySplineMath.AdaptiveHandle(before, point, after, out Vector3 direction,
             out float length);
         SetVertexHandleDirLocal(index, direction);
@@ -249,15 +252,18 @@ public partial class Greypipe
 
     public void InsertVertex(int segmentIndex, float t)
     {
-        if (segmentIndex < 0 || segmentIndex >= _vertices.Count - 1) return;
+        if (segmentIndex < 0 || segmentIndex >= SegmentCount) return;
         if (t <= 0.0001f || t >= 0.9999f) return; // An endpoint already has a vertex.
 
         var a = _vertices[segmentIndex];
-        var b = _vertices[segmentIndex + 1];
+        var b = PathVertex(segmentIndex + 1);
+        // A vertex on a loop's last segment becomes the last vertex, which the Main Axis runs to.
+        bool becomesLast = segmentIndex + 1 == _vertices.Count;
+        Quaternion previousFrame = MainAxisFrameLocal;
         GetSegmentControlPoints(segmentIndex, out Vector3 p0, out Vector3 p1, out Vector3 p2, out Vector3 p3);
         GreySplineMath.FitInsertedHandle(p0, p1, p2, p3, t,
             out Vector3 position, out Vector3 direction, out float length);
-        Vector3 localDirection = Quaternion.Inverse(MainAxisFrameLocal) * direction;
+        Vector3 localDirection = Quaternion.Inverse(previousFrame) * direction;
         float lengthFraction = SegmentLengthFraction(segmentIndex, t);
 
         _vertices.Insert(segmentIndex + 1, new SplineVertex
@@ -267,11 +273,17 @@ public partial class Greypipe
             handleLength = length,
             girthMultiplier = Mathf.Lerp(a.girthMultiplier, b.girthMultiplier, t),
         });
+        if (becomesLast) PreserveHandleDirections(previousFrame);
         ShiftDependentParams(p => ParamAfterInsert(p, segmentIndex, lengthFraction));
     }
 
     public void ExtendFromEdge(int edgeIndex, Vector3 localPosition)
     {
+        if (IsClosed)
+        {
+            Debug.LogError($"[Greypipe] ExtendFromEdge on '{name}': a closed pipe has no end to extend.", this);
+            return;
+        }
         Quaternion previousFrame = MainAxisFrameLocal;
         var edge = _vertices[edgeIndex];
         float dist = Vector3.Distance(localPosition, edge.position);
@@ -313,18 +325,21 @@ public partial class Greypipe
 
     public bool RemoveVertex(int index)
     {
-        if (_vertices.Count <= 2) return false;
+        bool closed = IsClosed;
+        if (_vertices.Count <= (closed ? MinClosedVertices : 2)) return false;
         Quaternion previousFrame = MainAxisFrameLocal;
-        // Share of the two segments around the vertex that lies before it, by length. An end vertex has one segment only.
+        int segments = SegmentCount;
+        // Share of the two segments around the vertex that lies before it, by length. An end vertex of an open pipe has one segment only.
         float lengthFractionBefore = 0.5f;
-        if (index > 0 && index < _vertices.Count - 1)
+        if (closed || (index > 0 && index < _vertices.Count - 1))
         {
-            float before = SegmentLength(index - 1), after = SegmentLength(index);
+            float before = SegmentLength((index + segments - 1) % segments), after = SegmentLength(index);
             if (before + after > 1e-6f) lengthFractionBefore = before / (before + after);
         }
         _vertices.RemoveAt(index);
         PreserveHandleDirections(previousFrame);
-        ShiftDependentParams(p => ParamAfterRemove(p, index, lengthFractionBefore));
+        if (closed && index == 0) ShiftDependentParams(p => ParamAfterRemoveFirstOfLoop(p, segments, lengthFractionBefore));
+        else ShiftDependentParams(p => ParamAfterRemove(p, index, lengthFractionBefore));
         return true;
     }
 
@@ -372,6 +387,15 @@ public partial class Greypipe
             : index - 1 + fractionBefore + (param - index) * (1f - fractionBefore);
     }
 
+    // The first vertex of a loop with segmentCount segments was removed: its last segment and its first merge into
+    // the new last segment, and the first of the two had this fraction of their length.
+    static float ParamAfterRemoveFirstOfLoop(float param, int segmentCount, float fractionBefore)
+    {
+        if (param >= segmentCount - 1) return segmentCount - 2 + (param - (segmentCount - 1)) * fractionBefore;
+        if (param <= 1f) return segmentCount - 2 + fractionBefore + param * (1f - fractionBefore);
+        return param - 1f;
+    }
+
     // ─── Path parameter queries ─────────────────────────────────
     // A path parameter is a segment index plus a fraction of that segment's length.
 
@@ -409,33 +433,68 @@ public partial class Greypipe
     /// <summary>
     /// Local position, unit tangent and cross-section right and up of the path at a path parameter.
     /// The cross-section is carried along the path from the first vertex without twisting, as the
-    /// mesh rings are. False when the pipe has no path.
+    /// mesh rings are; on a closed pipe it turns evenly along the path by the angle that brings it
+    /// back onto itself after one loop. False when the pipe has no path.
     /// </summary>
     public bool GetPathFrameLocal(float param, out Vector3 position, out Vector3 tangent, out Vector3 right, out Vector3 up)
     {
         position = tangent = right = up = default;
-        if (SegmentCount == 0) return false;
+        int segmentCount = SegmentCount;
+        if (segmentCount == 0) return false;
         BezierFromPathParam(param, out int targetSegment, out float targetT);
+        bool closed = IsClosed;
         Vector3 mainAxis = MainAxisLocal;
-        Vector3 forward = default;
-        for (int segment = 0; segment <= targetSegment; segment++)
+        Vector3 forward = default, carried = default, firstRight = default, targetForward = default, previous = default;
+        float length = 0f, targetLength = 0f;
+        // A closed pipe is walked to its end: the turn of its cross-section over the whole loop sets the one at the target.
+        int lastSegment = closed ? segmentCount - 1 : targetSegment;
+        for (int segment = 0; segment <= lastSegment; segment++)
         {
             GetSegmentControlPoints(segment, out Vector3 p0, out Vector3 p1, out Vector3 p2, out Vector3 p3);
-            float endT = segment == targetSegment ? targetT : 1f;
-            int steps = Mathf.Max(1, Mathf.CeilToInt(endT * k_PathLutSteps));
-            for (int i = segment == 0 ? 0 : 1; i <= steps; i++)
+            // The target's segment is walked in two parts, so one sample falls on the target.
+            int parts = closed && segment == targetSegment && targetT < 1f ? 2 : 1;
+            for (int part = 0; part < parts; part++)
             {
-                float t = endT * i / steps;
-                Vector3 next = PathForward(GreySplineMath.BezierTangent(p0, p1, p2, p3, t), mainAxis);
-                right = segment == 0 && i == 0 ? SeedRight(DeriveUp(mainAxis), next) : TransportRight(forward, next, right);
-                forward = next;
+                float fromT = part == 0 ? 0f : targetT;
+                float toT = segment == targetSegment && part == 0 ? targetT : 1f;
+                int steps = Mathf.Max(1, Mathf.CeilToInt((toT - fromT) * k_PathLutSteps));
+                for (int i = segment == 0 && part == 0 ? 0 : 1; i <= steps; i++)
+                {
+                    float t = fromT + (toT - fromT) * i / steps;
+                    Vector3 point = GreySplineMath.Bezier(p0, p1, p2, p3, t);
+                    Vector3 next = PathForward(GreySplineMath.BezierTangent(p0, p1, p2, p3, t), mainAxis);
+                    if (segment == 0 && part == 0 && i == 0) carried = firstRight = SeedRight(DeriveUp(mainAxis), next);
+                    else
+                    {
+                        carried = TransportRight(forward, next, carried);
+                        length += Vector3.Distance(previous, point);
+                    }
+                    forward = next;
+                    previous = point;
+                }
+                if (segment == targetSegment && part == 0)
+                {
+                    position = previous;
+                    right = carried;
+                    targetForward = forward;
+                    targetLength = length;
+                }
             }
-            if (segment == targetSegment) position = GreySplineMath.Bezier(p0, p1, p2, p3, endT);
         }
-        tangent = forward;
-        up = Vector3.Cross(forward, right).normalized;
+        if (closed && length > 1e-6f)
+            right = Quaternion.AngleAxis(LoopTwistDegrees(firstRight, carried, forward) * (targetLength / length), targetForward) * right;
+        tangent = targetForward;
+        up = Vector3.Cross(targetForward, right).normalized;
         return true;
     }
+
+    /// <summary>
+    /// Angle in degrees about the path that turns a cross-section right carried once round a closed path
+    /// (<paramref name="carriedRight"/>) back onto the right it started as. <paramref name="forward"/> is the
+    /// path direction at the loop's first vertex.
+    /// </summary>
+    static float LoopTwistDegrees(Vector3 firstRight, Vector3 carriedRight, Vector3 forward)
+        => Vector3.SignedAngle(carriedRight, firstRight, forward);
 
     /// <summary>Segment and Bezier parameter of a path parameter.</summary>
     void BezierFromPathParam(float param, out int segment, out float t)
@@ -508,7 +567,7 @@ public partial class Greypipe
     /// </summary>
     List<SplineSample> SampleSpline(float density)
     {
-        int segCount = _vertices.Count - 1;
+        int segCount = SegmentCount;
         var samples = new List<SplineSample>(segCount * 8 + 1);
         Matrix4x4 toWorld = transform.localToWorldMatrix;
         float lengthMultiplier = Mathf.Max(0.1f, _lengthSubdivMultiplier) * GetManagerLengthMultiplier();
@@ -522,7 +581,7 @@ public partial class Greypipe
         for (int seg = 0; seg < segCount; seg++)
         {
             var a = _vertices[seg];
-            var b = _vertices[seg + 1];
+            var b = PathVertex(seg + 1);
 
             GetSegmentControlPoints(seg, out Vector3 p0, out Vector3 p1, out Vector3 p2, out Vector3 p3);
 
@@ -625,7 +684,7 @@ public partial class Greypipe
     public void GetSegmentControlPoints(int segmentIndex, out Vector3 p0, out Vector3 p1, out Vector3 p2, out Vector3 p3)
     {
         var a = _vertices[segmentIndex];
-        var b = _vertices[segmentIndex + 1];
+        var b = PathVertex(segmentIndex + 1);
         Quaternion frame = MainAxisFrameLocal;
         Vector3 aDir = frame * a.handleRotation * Vector3.forward;
         Vector3 bDir = frame * b.handleRotation * Vector3.forward;

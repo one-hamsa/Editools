@@ -87,13 +87,15 @@ static class GreyboxSeamVisibility
             GreyPrimitive.SplitSharedSceneEmbeddedMeshes(created);
     }
 
-    // A duplicated, pasted or restored pipe that shares a spline is not listed by the pipes it shares
+    // A duplicated, pasted or restored pipe or road that shares a spline is not listed by the ones it shares
     // with. It joins them at creation, so a spline edit to any of them reaches it.
-    static void RejoinSharedPipeSplines(List<GameObject> roots)
+    static void RejoinSharedSplines(List<GameObject> roots)
     {
         if (roots.Count == 0 || EditorApplication.isPlayingOrWillChangePlaymode) return;
         using var pipesScope = ListPool<Greypipe>.Get(out var pipes);
         using var sharedScope = ListPool<Greypipe>.Get(out var shared);
+        using var roadsScope = ListPool<Greyroad>.Get(out var roads);
+        using var sharedRoadsScope = ListPool<Greyroad>.Get(out var sharedRoads);
         foreach (var root in roots)
         {
             if (root == null || EditorUtility.IsPersistent(root) || !root.scene.IsValid()) continue;
@@ -105,6 +107,15 @@ static class GreyboxSeamVisibility
                 pipe.GetSharedSplinePipes(shared);
                 foreach (var other in shared) EditorUtility.SetDirty(other);
                 EditorUtility.SetDirty(pipe);
+            }
+            root.GetComponentsInChildren(true, roads);
+            foreach (var road in roads)
+            {
+                if (!road.SharesSpline) continue;
+                if (road.RejoinSharedSpline()) road.RebuildMesh();
+                road.GetSharedSplineRoads(sharedRoads);
+                foreach (var other in sharedRoads) EditorUtility.SetDirty(other);
+                EditorUtility.SetDirty(road);
             }
         }
     }
@@ -132,7 +143,7 @@ static class GreyboxSeamVisibility
             }
         }
         SplitDuplicatedMeshes(createdRoots);
-        RejoinSharedPipeSplines(createdRoots);
+        RejoinSharedSplines(createdRoots);
         foreach (var root in createdRoots) RegisterRoot(root);
         ScheduleRefresh();
     }

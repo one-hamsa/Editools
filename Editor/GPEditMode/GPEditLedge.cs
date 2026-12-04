@@ -46,6 +46,7 @@ static partial class GPEdit
     static int      s_ldUndoGroup;
     static int      s_ldSide;        // Create: followed edge of the source
     static float    s_ldAnchorParam; // Create: source path parameter under the press
+    static float    s_ldLoopParam;   // Create and end Extrude: the cursor's source path parameter, followed across a closed source's first vertex
     static Vector2  s_ldPress;
     static int      s_ldFace;        // End, Face and Extrude: Greyroad face index of the dragged handle
     static Vector3  s_ldFacePoint;
@@ -448,7 +449,7 @@ static partial class GPEdit
         s_ldSource = road;
         s_ldTarget = null;
         s_ldSide = side;
-        s_ldAnchorParam = param;
+        s_ldAnchorParam = s_ldLoopParam = param;
         s_ldPress = e.mousePosition;
         GrabLedgeControl(e);
     }
@@ -725,6 +726,7 @@ static partial class GPEdit
         s_ldExtrudeFrom = ledge;
         s_ldSource = ledge.LedgeSource;
         s_ldFace = face;
+        s_ldLoopParam = face == Greyroad.FaceEndCap ? ledge.LedgeEnd : ledge.LedgeStart;
         s_ldPress = mouse;
         s_ldFacePoint = LedgeFacePoint(s_ldFrames, face, out s_ldFaceNormal);
         s_ldFaceStartDist = GPEditShared.ProjectRayOntoLine(HandleUtility.GUIPointToWorldRay(mouse), s_ldFacePoint, s_ldFaceNormal);
@@ -752,11 +754,13 @@ static partial class GPEdit
             if (s_ldFace == Greyroad.FaceEndCap)
             {
                 start = from.LedgeEnd;
+                param = s_ldLoopParam = TrackRoadParam(s_ldSource, s_ldLoopParam, param, start);
                 stop = Mathf.Max(param, start + Greyroad.MinLedgeSpan);
             }
             else
             {
                 stop = from.LedgeStart;
+                param = s_ldLoopParam = TrackRoadParam(s_ldSource, s_ldLoopParam, param, stop);
                 start = Mathf.Min(param, stop - Greyroad.MinLedgeSpan);
             }
         }
@@ -770,8 +774,8 @@ static partial class GPEdit
         {
             // A press that never becomes a drag creates nothing.
             if ((mouse - s_ldPress).magnitude < GPEditShared.DragStartPx) return;
-            // Legitimate filter: an end at the end of the source road has no road left to extend along.
-            if (end && (s_ldFace == Greyroad.FaceEndCap
+            // Legitimate filter: an end at the end of an open source road has no road left to extend along.
+            if (end && !s_ldSource.IsClosed && (s_ldFace == Greyroad.FaceEndCap
                     ? from.LedgeEnd > s_ldSource.SegmentCount - Greyroad.MinLedgeSpan
                     : from.LedgeStart < Greyroad.MinLedgeSpan))
                 return;
@@ -902,6 +906,7 @@ static partial class GPEdit
     {
         s_ldSource.GetPathFramesWorld(s_ldSourceFrames);
         NearestOnPath(s_ldSourceFrames, s_ldSide, mouse, out float param, out _);
+        param = s_ldLoopParam = TrackRoadParam(s_ldSource, s_ldLoopParam, param, s_ldAnchorParam);
         float start = Mathf.Min(s_ldAnchorParam, param), end = Mathf.Max(s_ldAnchorParam, param);
 
         if (s_ldTarget == null)
@@ -923,10 +928,7 @@ static partial class GPEdit
     {
         s_ldSource.GetPathFramesWorld(s_ldSourceFrames);
         NearestOnPath(s_ldSourceFrames, s_ldTarget.LedgeSide, mouse, out float param, out _);
-        if (s_ldFace == Greyroad.FaceStartCap)
-            s_ldTarget.SetLedgeRange(Mathf.Min(param, s_ldTarget.LedgeEnd - Greyroad.MinLedgeSpan), s_ldTarget.LedgeEnd);
-        else
-            s_ldTarget.SetLedgeRange(s_ldTarget.LedgeStart, Mathf.Max(param, s_ldTarget.LedgeStart + Greyroad.MinLedgeSpan));
+        s_ldTarget.SetLedgeRangeEnd(s_ldFace != Greyroad.FaceStartCap, param);
         s_ldTarget.RebuildMesh();
     }
 
@@ -1078,6 +1080,8 @@ static partial class GPEdit
     static void SplitLedge(Greyroad ledge, float param)
     {
         float start = ledge.LedgeStart, end = ledge.LedgeEnd;
+        // A ledge across a closed source's first vertex has the part after it one loop higher.
+        if (ledge.LedgeSource.IsClosed && param < start) param += ledge.LedgeSource.SegmentCount;
         // Legitimate filter: a click on an end leaves no room for a second ledge.
         if (param - start < Greyroad.MinLedgeSpan || end - param < Greyroad.MinLedgeSpan) return;
 

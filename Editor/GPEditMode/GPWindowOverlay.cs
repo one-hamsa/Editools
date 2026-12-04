@@ -288,7 +288,10 @@ class GPWindowOverlay : Overlay
 
                     EditorGUI.BeginChangeCheck();
                     EditorGUI.showMixedValue = mixed;
-                    bool v = EditorGUILayout.ToggleLeft(k_RoadFaces[idx], faces[idx], GUILayout.Width(80f));
+                    bool v;
+                    // A closed road has no ends, so its two caps are not built.
+                    using (new EditorGUI.DisabledScope(road.IsClosed && idx >= Greyroad.FaceStartCap))
+                        v = EditorGUILayout.ToggleLeft(k_RoadFaces[idx], faces[idx], GUILayout.Width(80f));
                     EditorGUI.showMixedValue = false;
                     if (EditorGUI.EndChangeCheck())
                         ApplyToSelection<Greyroad>(selected, "Greyroad Face", HasRoadFaces, r => r.ActiveFaces[idx] = v);
@@ -381,13 +384,13 @@ class GPWindowOverlay : Overlay
     }
 
     /// <summary>
-    /// As one undo step, for every selected <typeparamref name="T"/> that passes <paramref name="include"/>
-    /// (null = all): register undo, mutate, then rebuild it and everything derived from it.
+    /// For every selected <typeparamref name="T"/> that passes <paramref name="include"/> (null = all): register
+    /// undo, mutate, then rebuild it and everything derived from it. The changes join the current undo group,
+    /// which the editor starts on mouse down and key down, so a whole field drag is one undo step.
     /// </summary>
     static void ApplyToSelection<T>(List<GreyPrimitive> selected, string undoName, System.Func<T, bool> include,
         System.Action<T> mutate) where T : GreyPrimitive
     {
-        Undo.IncrementCurrentGroup();
         int group = Undo.GetCurrentGroup();
         Undo.SetCurrentGroupName(undoName);
         foreach (var p in selected)

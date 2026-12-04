@@ -93,12 +93,21 @@ public partial class Greyroad
                 }
             }
 
-            // The stretch's own two ends; a cap that faces a gap always shows.
-            var startKind = piece.startsAtGap || _activeFaces[FaceStartCap] ? CsgSourceKind.Visible : CsgSourceKind.Hidden;
-            var endKind = piece.endsAtGap || _activeFaces[FaceEndCap] ? CsgSourceKind.Visible : CsgSourceKind.Hidden;
-            bool startInside = near == null || near[0], endInside = near == null || near[steps - 1];
-            AddSolidCap(frames[0], wN, sN, true, startKind, startInside, ref strips, inside, outside, verts, normals, uvs, tris);
-            AddSolidCap(frames[steps], wN, sN, false, endKind, endInside, ref strips, inside, outside, verts, normals, uvs, tris);
+            if (piece.loop)
+            {
+                // A loop has no ends. Where the part near the regions begins or ends on its first ring, an internal cap closes it.
+                if (near != null && near[0] != near[steps - 1])
+                    AddSolidCap(near[0] ? frames[0] : frames[steps], wN, sN, near[0], CsgSourceKind.InternalCap, true, ref strips, inside, outside, verts, normals, uvs, tris);
+            }
+            else
+            {
+                // The stretch's own two ends; a cap that faces a gap always shows.
+                var startKind = piece.startsAtGap || _activeFaces[FaceStartCap] ? CsgSourceKind.Visible : CsgSourceKind.Hidden;
+                var endKind = piece.endsAtGap || _activeFaces[FaceEndCap] ? CsgSourceKind.Visible : CsgSourceKind.Hidden;
+                bool startInside = near == null || near[0], endInside = near == null || near[steps - 1];
+                AddSolidCap(frames[0], wN, sN, true, startKind, startInside, ref strips, inside, outside, verts, normals, uvs, tris);
+                AddSolidCap(frames[steps], wN, sN, false, endKind, endInside, ref strips, inside, outside, verts, normals, uvs, tris);
+            }
             if (near == null) continue;
             // Where the part near the regions begins or ends inside the stretch, an internal cap closes it.
             for (int ring = 1; ring < steps; ring++)

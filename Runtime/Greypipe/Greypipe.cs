@@ -30,6 +30,10 @@ public partial class Greypipe : GreyPrimitive
     [Tooltip("Ordered list of spline control points defining the pipe's path. Minimum 2.")]
     List<SplineVertex> _vertices = DefaultVertices();
 
+    [SerializeField]
+    [Tooltip("The path is a loop: a last segment runs from the last vertex back to the first, and the pipe has no ends, so no end caps and no linked ends. Needs at least 3 vertices. Set in Edit Mode by dragging one end vertex onto the other.")]
+    bool _closed;
+
     // ─── Pipe parameters ────────────────────────────────────────
 
     [SerializeField]
@@ -216,7 +220,79 @@ public partial class Greypipe : GreyPrimitive
         set { _shellWidth = Mathf.Max(0f, value); }
     }
 
-    public int SegmentCount => _vertices != null ? Mathf.Max(0, _vertices.Count - 1) : 0;
+    public int SegmentCount => _vertices == null ? 0 : IsClosed ? _vertices.Count : Mathf.Max(0, _vertices.Count - 1);
+
+    // ─── Closed loop ────────────────────────────────────────────
+
+    /// <summary>Fewest vertices a closed pipe has.</summary>
+    public const int MinClosedVertices = 3;
+
+    /// <summary>True while the pipe's spline is a loop: its last segment runs from the last vertex to the first.</summary>
+    public bool IsClosed => _closed && _vertices != null && _vertices.Count >= MinClosedVertices;
+
+    /// <summary>True when the pipe's two ends can be merged into a loop.</summary>
+    public bool CanCloseLoop => !_closed && _vertices.Count > MinClosedVertices;
+
+    /// <summary>
+    /// Merges the last vertex into the first and makes the pipe a loop. The merged vertex keeps the first
+    /// vertex's values, or with <paramref name="keepLast"/> the last vertex's. Both ends are unlinked.
+    /// Path parameters keep their meaning: the last segment now ends on the first vertex. Rebuild afterwards.
+    /// </summary>
+    public void CloseLoop(bool keepLast)
+    {
+        if (!CanCloseLoop)
+        {
+            Debug.LogError($"[Greypipe] CloseLoop on '{name}': needs an open pipe with more than {MinClosedVertices} vertices, has {_vertices.Count}.", this);
+            return;
+        }
+        Quaternion previousFrame = MainAxisFrameLocal;
+        int last = _vertices.Count - 1;
+        if (keepLast) _vertices[0] = _vertices[last];
+        _vertices.RemoveAt(last);
+        _closed = true;
+        PreserveHandleDirections(previousFrame);
+        UnlinkAnchor(false);
+        UnlinkAnchor(true);
+    }
+
+    /// <summary>True when a new last segment can join the pipe's last vertex to its first.</summary>
+    public bool CanCloseWithSegment => !_closed && _vertices.Count >= MinClosedVertices;
+
+    /// <summary>
+    /// Makes the pipe a loop and keeps every vertex: a new last segment runs from the last vertex to the
+    /// first. Both ends are unlinked. Rebuild afterwards.
+    /// </summary>
+    public void CloseLoopWithSegment()
+    {
+        if (!CanCloseWithSegment)
+        {
+            Debug.LogError($"[Greypipe] CloseLoopWithSegment on '{name}': needs an open pipe with at least {MinClosedVertices} vertices, has {_vertices.Count}.", this);
+            return;
+        }
+        _closed = true;
+        UnlinkAnchor(false);
+        UnlinkAnchor(true);
+    }
+
+    /// <summary>
+    /// Opens a closed pipe at its first vertex: the loop's last segment ends on a new last vertex, a copy of
+    /// the first. Path parameters keep their meaning. Rebuild afterwards.
+    /// </summary>
+    public void OpenLoop()
+    {
+        if (!IsClosed)
+        {
+            _closed = false;
+            return;
+        }
+        Quaternion previousFrame = MainAxisFrameLocal;
+        _vertices.Add(_vertices[0]);
+        _closed = false;
+        PreserveHandleDirections(previousFrame);
+    }
+
+    /// <summary>Vertex at an index along the path; on a closed pipe the index after the last vertex is the first vertex.</summary>
+    SplineVertex PathVertex(int index) => _vertices[index % _vertices.Count];
 
     // ─── GreyPrimitive overrides ─────────────────────────────────
 
@@ -225,6 +301,8 @@ public partial class Greypipe : GreyPrimitive
         if (_vertices == null || _vertices.Count < 2)
             _vertices = DefaultVertices();
         RejoinSharedSpline();
+        // A closed pipe has no end to keep on another pipe.
+        if (IsClosed) return;
         // A duplicated linked pipe is not in its source's reverse index yet.
         if (IsAnchored(false))
         {
@@ -266,6 +344,7 @@ public partial class Greypipe : GreyPrimitive
     protected override void ResetToDefaults()
     {
         _vertices = DefaultVertices();
+        _closed = false;
         _baseGirth = 0.5f;
         _arcStartDegrees = 0f;
         _arcEndDegrees = 360f;

@@ -153,6 +153,7 @@ static class EditoolsFunctions
 		EditorGUILayout.LabelField("Edit Mode", EditorStyles.boldLabel);
 		Field(so, nameof(EditoolsSettings.greyEditModeTooltips), "Scene View Tooltips");
 		Field(so, nameof(EditoolsSettings.greyAutoUpdatePivot), "Auto Update Pivot");
+		Field(so, nameof(EditoolsSettings.greyLoopMergeDistance), "Loop Merge Distance");
 	}
 
 	static void DrawHeatmapSettings(SerializedObject so)

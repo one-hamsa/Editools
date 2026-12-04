@@ -11,9 +11,10 @@ using UnityEngine;
 /// input straight to the primitive's substructure, with no mode-key hold required.
 ///
 /// This is the home for everything QuickTransform used to special-case for Grey Primitives.
-/// QuickTransform keeps only generic whole-object transforms; while Edit Mode is on, QT still
-/// works on the selection's transform — the two coexist because Edit Mode only consumes events
-/// when the cursor is over one of its sub-elements, letting everything else fall through to QT.
+/// QuickTransform knows no primitive type: it works on the selection's transforms, and while
+/// faces, edges, corners or spline vertices are sub-selected it transforms their points through
+/// GPEditSubSelectionTransform.cs. The two coexist because Edit Mode only consumes events when
+/// the cursor is over one of its sub-elements, letting everything else fall through to QT.
 ///
 /// Control grammar (shared across all three types):
 ///   LMB = manipulate · Ctrl = alternative coordinates · MMB = remove/reset · RMB = add/create · Shift = axis lock; Alt = special action
@@ -213,14 +214,26 @@ static partial class GPEdit
         public Vector2 mouse;
         public Matrix4x4 cameraMatrix;
         public Matrix4x4 projectionMatrix;
+        public int control; // hotControl held by an MMB click; 0 = the click only observes
     }
 
     static PrimitiveClick s_click;
 
+    /// <summary>
+    /// Records a click on an element, committed on release. An MMB click takes the mouse, so the Scene View
+    /// does not pan; LMB and RMB clicks only observe and leave the camera navigation untouched.
+    /// </summary>
     static void BeginPrimitiveClick(SceneView view, Event e, GreyPrimitive target, ClickAction action, int element,
         float fraction = 0f, int vertexCount = 0)
     {
-        // Observe the click without capturing input needed by Scene View camera navigation.
+        CancelPrimitiveClick();
+        int control = 0;
+        if (e.button == 2)
+        {
+            control = GUIUtility.GetControlID(FocusType.Passive);
+            GUIUtility.hotControl = control;
+            e.Use();
+        }
         s_click = new PrimitiveClick
         {
             target = target,
@@ -233,10 +246,15 @@ static partial class GPEdit
             mouse = e.mousePosition,
             cameraMatrix = view.camera.worldToCameraMatrix,
             projectionMatrix = view.camera.projectionMatrix,
+            control = control,
         };
     }
 
-    static void CancelPrimitiveClick() => s_click = default;
+    static void CancelPrimitiveClick()
+    {
+        if (s_click.control != 0 && GUIUtility.hotControl == s_click.control) GUIUtility.hotControl = 0;
+        s_click = default;
+    }
 
     static bool HandlePrimitiveClick(SceneView view, Event e)
     {
@@ -251,6 +269,12 @@ static partial class GPEdit
 
         // Camera controls can consume an event before this callback sees it.
         EventType type = e.rawType;
+        // A held MMB click keeps the mouse while it moves; the release decides whether it was a click.
+        if (click.control != 0 && type == EventType.MouseDrag && e.button == click.button)
+        {
+            if (e.type != EventType.Used) e.Use();
+            return true;
+        }
         if (type == EventType.MouseDrag || type == EventType.MouseMove || type == EventType.MouseLeaveWindow
             || type == EventType.MouseDown || type == EventType.KeyDown || type == EventType.ScrollWheel
             || type == EventType.Ignore || e.alt

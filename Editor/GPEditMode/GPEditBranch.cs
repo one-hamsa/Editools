@@ -53,7 +53,10 @@ static partial class GPEdit
         Undo.SetCurrentGroupName(label);
 
         float param = source.PathParamFromBezier(s_spBranchSegment, s_spBranchT);
-        Vector3 anchorWorld = source.transform.TransformPoint(source.GetPathPointLocal(param));
+        // The anchor sits on the centre of the source's cross-section, which a side offset moves off the spline.
+        Vector3 anchorLocalOnSource = source.GetPathFrameLocal(param, out Vector3 centre, out _, out _, out _)
+            ? centre : source.GetPathPointLocal(param);
+        Vector3 anchorWorld = source.transform.TransformPoint(anchorLocalOnSource);
 
         // Beside the source, outside its ledge folder and outside any Boolean or compound it feeds.
         Transform parent = source.transform.parent;
@@ -193,12 +196,12 @@ static partial class GPEdit
 
     /// <summary>
     /// The end vertex Link acts on: the first or last vertex of <paramref name="road"/> when it is the
-    /// only sub-selected element and is not linked already.
+    /// only sub-selected element and is not linked already. A closed road has no end.
     /// </summary>
     internal static bool GetLinkableRoadEnd(Greyroad road, out bool atEnd)
     {
         atEnd = false;
-        if (road.IsLedge || s_subSelection.Count != 1) return false;
+        if (road.IsLedge || road.IsClosed || s_subSelection.Count != 1) return false;
         var element = s_subSelection[0];
         if (element.kind != SubKind.SplineVertex || !ReferenceEquals(element.target, road)) return false;
         int last = road.Vertices.Count - 1;

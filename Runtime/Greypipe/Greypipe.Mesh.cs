@@ -27,6 +27,8 @@ public partial class Greypipe
         public Vector2[] directions;
         public int hollowFirst, hollowLast;
         public bool closedArc;
+        // The path is a loop: the last ring is the first ring, and the pipe has no end faces.
+        public bool loop;
 
         public bool HasCavity => hollowLast > hollowFirst;
 
@@ -56,6 +58,7 @@ public partial class Greypipe
             hollowFirst = hollowFirst,
             hollowLast = hollowLast,
             closedArc = arcSweep >= 360f,
+            loop = IsClosed,
         };
 
         float startAngle = arcStart * Mathf.Deg2Rad;
@@ -96,7 +99,32 @@ public partial class Greypipe
                 innerRadius = Mathf.Max(radius - _shellWidth, radius * k_MinInnerRadiusFraction),
             };
         }
+        if (shape.loop) CloseLoopRings(shape.rings);
         return shape;
+    }
+
+    /// <summary>
+    /// Makes the rings of a closed path meet: a cross-section carried round a loop comes back turned about
+    /// the path, so every ring is turned back by its share of that angle (by path length), and the last ring
+    /// takes the first ring's values exactly. The mesh and the Boolean solid then have no gap there.
+    /// </summary>
+    static void CloseLoopRings(Ring[] rings)
+    {
+        int last = rings.Length - 1;
+        // Legitimate filter: a degenerate path has no loop to close.
+        if (last < 1) return;
+        float length = 0f;
+        for (int i = 1; i <= last; i++) length += Vector3.Distance(rings[i - 1].position, rings[i].position);
+        float twist = LoopTwistDegrees(rings[0].right, rings[last].right, rings[0].forward);
+        float travelled = 0f;
+        for (int i = 1; i < last && length > 1e-6f; i++)
+        {
+            travelled += Vector3.Distance(rings[i - 1].position, rings[i].position);
+            ref Ring ring = ref rings[i];
+            ring.right = Quaternion.AngleAxis(twist * (travelled / length), ring.forward) * ring.right;
+            ring.up = Vector3.Cross(ring.forward, ring.right).normalized;
+        }
+        rings[last] = rings[0];
     }
 
     /// <summary>Unit path direction for a spline tangent; the main axis where the tangent has no length.</summary>
@@ -145,13 +173,15 @@ public partial class Greypipe
 
         float length = 0f;
         for (int i = 1; i < samples.Count; i++) length += Vector3.Distance(samples[i - 1].position, samples[i].position);
-        float startDepth = _startCap ? _shellWidth : 0f, endDepth = _endCap ? _shellWidth : 0f;
+        // A closed pipe has no caps: its cavity runs round the whole loop.
+        bool startCap = _startCap && !IsClosed, endCap = _endCap && !IsClosed;
+        float startDepth = startCap ? _shellWidth : 0f, endDepth = endCap ? _shellWidth : 0f;
         if (startDepth + endDepth > length * (1f - k_MinCavityFraction)) return;
 
         int cavityLast = samples.Count - 1;
-        if (_endCap) cavityLast = AddSampleAt(samples, length - endDepth);
+        if (endCap) cavityLast = AddSampleAt(samples, length - endDepth);
         int cavityFirst = 0;
-        if (_startCap)
+        if (startCap)
         {
             int count = samples.Count;
             cavityFirst = AddSampleAt(samples, startDepth);
@@ -273,8 +303,11 @@ public partial class Greypipe
                 AddRingVertices(rings[i], shape.directions, rings[i].innerRadius, -1f, default, verts, normals);
         }
 
-        AddEndFace(shape, true, includeHidden, verts, normals, grids, fans);
-        AddEndFace(shape, false, includeHidden, verts, normals, grids, fans);
+        if (!shape.loop)
+        {
+            AddEndFace(shape, true, includeHidden, verts, normals, grids, fans);
+            AddEndFace(shape, false, includeHidden, verts, normals, grids, fans);
+        }
 
         // The inner side of a cap's wall, where the cavity ends.
         if (shape.HasCavity && shape.hollowFirst > 0)

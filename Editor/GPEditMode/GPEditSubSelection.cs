@@ -70,6 +70,19 @@ static partial class GPEdit
     }
 
     /// <summary>
+    /// Drops the entries of primitives outside the current selection. For callers that can run while
+    /// Edit Mode's Scene View hook, which prunes on every event, does not.
+    /// </summary>
+    static void PruneSubSelectionToSelection()
+    {
+        using var targetsScope = ListPool<GreyPrimitive>.Get(out var targets);
+        using var visitedScope = HashSetPool<int>.Get(out var visited);
+        foreach (var go in Selection.gameObjects)
+            CollectEditablePrimitives(go.GetComponent<GreyPrimitive>(), targets, visited);
+        PruneSubSelection(targets);
+    }
+
+    /// <summary>
     /// Selection click: a plain click makes the element the whole selection; Ctrl adds it to, or
     /// removes it from, a selection of the same kind and does nothing for another kind.
     /// </summary>
@@ -235,14 +248,7 @@ static partial class GPEdit
     {
         bounds = default;
         if (!Enabled || s_subSelection.Count == 0) return false;
-
-        using (ListPool<GreyPrimitive>.Get(out var targets))
-        using (HashSetPool<int>.Get(out var visited))
-        {
-            foreach (var go in Selection.gameObjects)
-                CollectEditablePrimitives(go.GetComponent<GreyPrimitive>(), targets, visited);
-            PruneSubSelection(targets);
-        }
+        PruneSubSelectionToSelection();
 
         bool any = false;
         foreach (var element in s_subSelection)
