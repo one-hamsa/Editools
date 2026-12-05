@@ -274,7 +274,7 @@ public partial class Greypipe
             girthMultiplier = Mathf.Lerp(a.girthMultiplier, b.girthMultiplier, t),
         });
         if (becomesLast) PreserveHandleDirections(previousFrame);
-        ShiftDependentParams(p => ParamAfterInsert(p, segmentIndex, lengthFraction));
+        ShiftDependentParams(p => ParamAfterInsert(p, segmentIndex, lengthFraction), SegmentCount - 1);
     }
 
     public void ExtendFromEdge(int edgeIndex, Vector3 localPosition)
@@ -311,7 +311,7 @@ public partial class Greypipe
         {
             _vertices.Insert(0, newVert);
             insertedIdx = 0;
-            ShiftDependentParams(p => p + 1f);
+            ShiftDependentParams(p => p + 1f, SegmentCount - 1);
         }
         else
         {
@@ -338,27 +338,34 @@ public partial class Greypipe
         }
         _vertices.RemoveAt(index);
         PreserveHandleDirections(previousFrame);
-        if (closed && index == 0) ShiftDependentParams(p => ParamAfterRemoveFirstOfLoop(p, segments, lengthFractionBefore));
-        else ShiftDependentParams(p => ParamAfterRemove(p, index, lengthFractionBefore));
+        if (closed && index == 0) ShiftDependentParams(p => ParamAfterRemoveFirstOfLoop(p, segments, lengthFractionBefore), segments);
+        else ShiftDependentParams(p => ParamAfterRemove(p, index, lengthFractionBefore), segments);
         return true;
     }
 
-    /// <summary>Keeps every linked pipe on the same stretch of this pipe after a vertex was added or removed.</summary>
-    void ShiftDependentParams(Func<float, float> shift)
+    /// <summary>
+    /// Keeps every gap and every linked pipe on the same stretch of this pipe after a vertex was added or removed.
+    /// <paramref name="previousSegmentCount"/> is the spline's segment count before the change.
+    /// </summary>
+    void ShiftDependentParams(Func<float, float> shift, int previousSegmentCount)
     {
-        ShiftBranchParams(shift, SegmentCount);
+        ShiftLinkedParams(shift, SegmentCount, previousSegmentCount);
         // The pipes sharing this spline get the same vertex change on the next rebuild.
         foreach (var pipe in _sharedSplinePipes)
         {
             // Legitimate filter: a deleted pipe stays in the list until the next rebuild drops it.
             if (pipe == null || pipe == this) continue;
-            pipe.ShiftBranchParams(shift, SegmentCount);
+            pipe.ShiftLinkedParams(shift, SegmentCount, previousSegmentCount);
         }
     }
 
-    /// <summary>Shifts the anchors of the pipes linked to this pipe; <paramref name="segmentCount"/> is the spline's segment count after the vertex change.</summary>
-    void ShiftBranchParams(Func<float, float> shift, int segmentCount)
+    /// <summary>
+    /// Shifts this pipe's gaps and the anchors of the pipes linked to it; <paramref name="segmentCount"/> and
+    /// <paramref name="previousSegmentCount"/> are the spline's segment counts after and before the vertex change.
+    /// </summary>
+    void ShiftLinkedParams(Func<float, float> shift, int segmentCount, int previousSegmentCount)
     {
+        GreyPathGaps.Shift(_gaps, shift, segmentCount, previousSegmentCount, _closed);
         foreach (var branch in _branches)
         {
             // Legitimate filter: a deleted pipe stays in the list until the next rebuild drops it.
@@ -516,10 +523,16 @@ public partial class Greypipe
     float SegmentLengthFraction(int segment, float t)
     {
         Span<float> lengths = stackalloc float[k_PathLutSteps + 1];
-        float total = SegmentLengthTable(segment, lengths);
+        return LengthFraction(lengths, SegmentLengthTable(segment, lengths), t);
+    }
+
+    /// <summary>Fraction of a segment's length at a Bezier parameter on it, from the segment's length table and its length.</summary>
+    static float LengthFraction(ReadOnlySpan<float> lengths, float total, float t)
+    {
         if (total < 1e-6f) return t;
-        float k = Mathf.Clamp01(t) * k_PathLutSteps;
-        int i = Mathf.Min(Mathf.FloorToInt(k), k_PathLutSteps - 1);
+        int last = lengths.Length - 1;
+        float k = Mathf.Clamp01(t) * last;
+        int i = Mathf.Min(Mathf.FloorToInt(k), last - 1);
         return Mathf.Lerp(lengths[i], lengths[i + 1], k - i) / total;
     }
 
@@ -553,6 +566,8 @@ public partial class Greypipe
         public Vector3 position;
         public Vector3 tangent;
         public float girth;
+        public float param; // segment index + fraction of that segment's length
+        public float arcLen; // local path length from the path's start
     }
 
     // Samples of a segment's world length table.
@@ -577,6 +592,9 @@ public partial class Greypipe
         // steps by world distance, plus turning steps where the segment bends. A straight stretch is
         // divided by its length alone.
         var stepsAt = new float[k_LengthSamples + 1];
+        Span<float> lengths = stackalloc float[k_PathLutSteps + 1];
+        // Local length of the segments before the current one.
+        float lengthBefore = 0f;
 
         for (int seg = 0; seg < segCount; seg++)
         {
@@ -584,6 +602,7 @@ public partial class Greypipe
             var b = PathVertex(seg + 1);
 
             GetSegmentControlPoints(seg, out Vector3 p0, out Vector3 p1, out Vector3 p2, out Vector3 p3);
+            float segmentLength = SegmentLengthTable(seg, lengths);
 
             Vector3 prev = p0, prevDelta = Vector3.zero;
             for (int k = 1; k <= k_LengthSamples; k++)
@@ -609,13 +628,17 @@ public partial class Greypipe
                 float t = i == 0 ? 0f : i == steps ? 1f
                     : totalSteps < 1e-6f ? i / (float)steps
                     : (cursor + (span > 1e-9f ? Mathf.Clamp01((target - stepsAt[cursor]) / span) : 0f)) / k_LengthSamples;
+                float lengthFraction = LengthFraction(lengths, segmentLength, t);
                 samples.Add(new SplineSample
                 {
                     position = GreySplineMath.Bezier(p0, p1, p2, p3, t),
                     tangent  = GreySplineMath.BezierTangent(p0, p1, p2, p3, t),
                     girth    = Mathf.Lerp(a.girthMultiplier, b.girthMultiplier, t),
+                    param    = seg + lengthFraction,
+                    arcLen   = lengthBefore + lengthFraction * segmentLength,
                 });
             }
+            lengthBefore += segmentLength;
         }
 
         return samples;

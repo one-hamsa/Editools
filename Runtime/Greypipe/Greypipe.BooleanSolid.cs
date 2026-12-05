@@ -20,7 +20,7 @@ public partial class Greypipe
     /// the edges of an open arc). The rings stay the pipe's own; <paramref name="ringSpacing"/> is not used.
     /// The solid comes in cells, one per ring step and side (<see cref="CsgSourcePatch.cell"/>): on a bent
     /// pipe every triangle of a wall has a plane of its own, and a CSG over all of them at once splits each
-    /// wall by the planes of the others.
+    /// wall by the planes of the others. A pipe with gaps gives one such solid per stretch between them.
     /// </summary>
     internal override void AddSolidPatches(Matrix4x4 toRegion, List<Bounds> regions, bool draft, float ringSpacing,
         List<CsgSourcePatch> inside, List<CsgSourcePatch> outside)
@@ -28,53 +28,71 @@ public partial class Greypipe
         // Legitimate filter: a pipe without a path has no solid.
         if (_vertices == null || _vertices.Count < 2) return;
 
-        Shape shape = BuildShape(draft ? 0f : ComputeEffectiveDensity());
+        using var piecesScope = ListPool<Shape>.Get(out var pieces);
+        BuildPieces(draft ? 0f : ComputeEffectiveDensity(), pieces);
         using var vertsScope = ListPool<Vector3>.Get(out var verts);
         using var normalsScope = ListPool<Vector3>.Get(out var normals);
+        using var uvsScope = ListPool<Vector2>.Get(out var uvs);
         using var gridsScope = ListPool<Grid>.Get(out var grids);
         using var fansScope = ListPool<Fan>.Get(out var fans);
-        BuildSurfaces(shape, true, verts, normals, grids, fans);
-
-        bool[] near = regions != null ? StepsNearRegions(shape, toRegion, regions) : null;
         int strips = 0;
-        foreach (var grid in grids)
+        foreach (var shape in pieces)
         {
-            if (grid.alongPath) AddPathStrips(shape, grid, near, verts, normals, ref strips, inside, outside);
-            else if (near == null || near[grid.step]) AddRingStrip(shape, grid, verts, normals, ref strips, inside);
-            else if (outside != null) AddGridTrianglePatches(grid, true, verts, normals, outside);
-        }
-        foreach (var fan in fans)
-        {
-            // A cut reaches a face only through a ring step next to it, and both are then near. A face
-            // between a near step and one that is not stays out of the cut: an internal cap closes the
-            // near part there.
-            bool cut = near == null || (near[fan.stepA] && near[fan.stepB]);
-            if (cut) AddFanPatches(shape, fan, verts, normals, inside);
-            else if (outside != null) AddFanPatches(shape, fan, verts, normals, outside);
-        }
+            verts.Clear();
+            normals.Clear();
+            uvs.Clear();
+            grids.Clear();
+            fans.Clear();
+            BuildSurfaces(shape, true, verts, normals, uvs, grids, fans);
 
-        // The faces that close each cell where no surface of the pipe does.
-        for (int step = 0; step + 1 < shape.rings.Length; step++)
-        {
-            if (near != null && !near[step]) continue;
-            AddCellRingFaces(shape, step, step, near, inside);
-            AddCellRingFaces(shape, step, step + 1, near, inside);
-            AddCellSideFaces(shape, step, inside);
+            bool[] near = regions != null ? StepsNearRegions(shape, toRegion, regions) : null;
+            foreach (var grid in grids)
+            {
+                if (grid.alongPath) AddPathStrips(shape, grid, near, verts, normals, uvs, ref strips, inside, outside);
+                else if (near == null || near[grid.step]) AddRingStrip(shape, grid, verts, normals, uvs, ref strips, inside);
+                else if (outside != null) AddGridTrianglePatches(grid, true, verts, normals, uvs, outside);
+            }
+            foreach (var fan in fans)
+            {
+                // A cut reaches a face only through a ring step next to it, and both are then near. A face
+                // between a near step and one that is not stays out of the cut: an internal cap closes the
+                // near part there.
+                bool cut = near == null || (near[fan.stepA] && near[fan.stepB]);
+                if (cut) AddFanPatches(shape, fan, verts, normals, uvs, inside);
+                else if (outside != null) AddFanPatches(shape, fan, verts, normals, uvs, outside);
+            }
+
+            // The faces that close each cell where no surface of the pipe does.
+            for (int step = 0; step + 1 < shape.rings.Length; step++)
+            {
+                if (near != null && !near[step]) continue;
+                AddCellRingFaces(shape, step, step, near, inside);
+                AddCellRingFaces(shape, step, step + 1, near, inside);
+                AddCellSideFaces(shape, step, inside);
+            }
         }
     }
 
     /// <summary>Id of the cell of the solid at a ring step and a side; never 0.</summary>
-    static int CellId(in Shape shape, int step, int side) => 1 + step * shape.sides + side;
+    static int CellId(in Shape shape, int step, int side) => 1 + shape.firstCell + step * shape.sides + side;
 
     internal override bool TryGetSolidBounds(Matrix4x4 toSpace, out Bounds bounds)
     {
         bounds = default;
         // Legitimate filter: a pipe without a path has no solid.
         if (_vertices == null || _vertices.Count < 2) return false;
-        Shape shape = BuildShape(ComputeEffectiveDensity());
-        bounds = RingBounds(shape.rings[0], toSpace);
-        for (int i = 1; i < shape.rings.Length; i++) bounds.Encapsulate(RingBounds(shape.rings[i], toSpace));
-        return true;
+        using var piecesScope = ListPool<Shape>.Get(out var pieces);
+        BuildPieces(ComputeEffectiveDensity(), pieces);
+        bool any = false;
+        foreach (var shape in pieces)
+            foreach (Ring ring in shape.rings)
+            {
+                if (any) bounds.Encapsulate(RingBounds(ring, toSpace));
+                else bounds = RingBounds(ring, toSpace);
+                any = true;
+            }
+        // A pipe hidden over its whole length has no solid.
+        return any;
     }
 
     bool[] StepsNearRegions(in Shape shape, Matrix4x4 toRegion, List<Bounds> regions)
@@ -103,7 +121,7 @@ public partial class Greypipe
     /// and as the render mesh's own triangles for the others.
     /// </summary>
     static void AddPathStrips(in Shape shape, in Grid grid, bool[] near, List<Vector3> verts, List<Vector3> normals,
-        ref int strips, List<CsgSourcePatch> inside, List<CsgSourcePatch> outside)
+        List<Vector2> uvs, ref int strips, List<CsgSourcePatch> inside, List<CsgSourcePatch> outside)
     {
         for (int column = 0; column + 1 < grid.columns; column++)
         {
@@ -113,7 +131,7 @@ public partial class Greypipe
                 if (near != null && !near[grid.step + row])
                 {
                     stripIndex = 0;
-                    if (outside != null) AddCellTrianglePatches(grid, row, column, false, verts, normals, outside);
+                    if (outside != null) AddCellTrianglePatches(grid, row, column, false, verts, normals, uvs, outside);
                     continue;
                 }
                 if (stripIndex == 0 || stripIndex == k_MaxStripQuads) { strips++; stripIndex = 0; }
@@ -121,15 +139,15 @@ public partial class Greypipe
                 int cell = CellId(shape, grid.step + row, grid.singleSide ? grid.side : column);
                 // The quad's first axis runs along the path, and its two triangles face the way the grid does.
                 inside.Add(grid.flip
-                    ? QuadPatch(verts, normals, a, c, d, b, strips, stripIndex++, grid.surface, grid.kind, cell)
-                    : QuadPatch(verts, normals, b, d, c, a, strips, stripIndex++, grid.surface, grid.kind, cell));
+                    ? QuadPatch(verts, normals, uvs, a, c, d, b, strips, stripIndex++, grid.surface, grid.kind, cell)
+                    : QuadPatch(verts, normals, uvs, b, d, c, a, strips, stripIndex++, grid.surface, grid.kind, cell));
             }
         }
     }
 
     /// <summary>A flat face at one ring (the end of the wall), as a strip of quads around the pipe.</summary>
-    static void AddRingStrip(in Shape shape, in Grid grid, List<Vector3> verts, List<Vector3> normals, ref int strips,
-        List<CsgSourcePatch> inside)
+    static void AddRingStrip(in Shape shape, in Grid grid, List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs,
+        ref int strips, List<CsgSourcePatch> inside)
     {
         int stripIndex = 0;
         for (int column = 0; column + 1 < grid.columns; column++)
@@ -138,34 +156,36 @@ public partial class Greypipe
             GridCell(grid, 0, column, out int a, out int b, out int c, out int d);
             int cell = CellId(shape, grid.step, column);
             inside.Add(grid.flip
-                ? QuadPatch(verts, normals, c, d, b, a, strips, stripIndex++, grid.surface, grid.kind, cell)
-                : QuadPatch(verts, normals, a, b, d, c, strips, stripIndex++, grid.surface, grid.kind, cell));
+                ? QuadPatch(verts, normals, uvs, c, d, b, a, strips, stripIndex++, grid.surface, grid.kind, cell)
+                : QuadPatch(verts, normals, uvs, a, b, d, c, strips, stripIndex++, grid.surface, grid.kind, cell));
         }
     }
 
     /// <summary>The render mesh's own triangles of a grid. <paramref name="flat"/> marks them as one flat face.</summary>
-    static void AddGridTrianglePatches(in Grid grid, bool flat, List<Vector3> verts, List<Vector3> normals, List<CsgSourcePatch> target)
+    static void AddGridTrianglePatches(in Grid grid, bool flat, List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs,
+        List<CsgSourcePatch> target)
     {
         for (int row = 0; row + 1 < grid.rows; row++)
             for (int column = 0; column + 1 < grid.columns; column++)
-                AddCellTrianglePatches(grid, row, column, flat, verts, normals, target);
+                AddCellTrianglePatches(grid, row, column, flat, verts, normals, uvs, target);
     }
 
     static void AddCellTrianglePatches(in Grid grid, int row, int column, bool flat, List<Vector3> verts, List<Vector3> normals,
-        List<CsgSourcePatch> target)
+        List<Vector2> uvs, List<CsgSourcePatch> target)
     {
         GridCell(grid, row, column, out int a, out int b, out int c, out int d);
-        target.Add(TrianglePatch(verts, normals, a, grid.flip ? c : d, grid.flip ? d : c, grid.surface, grid.kind, flat, 0));
-        target.Add(TrianglePatch(verts, normals, a, grid.flip ? d : b, grid.flip ? b : d, grid.surface, grid.kind, flat, 0));
+        target.Add(TrianglePatch(verts, normals, uvs, a, grid.flip ? c : d, grid.flip ? d : c, grid.surface, grid.kind, flat, 0));
+        target.Add(TrianglePatch(verts, normals, uvs, a, grid.flip ? d : b, grid.flip ? b : d, grid.surface, grid.kind, flat, 0));
     }
 
-    static void AddFanPatches(in Shape shape, in Fan fan, List<Vector3> verts, List<Vector3> normals, List<CsgSourcePatch> target)
+    static void AddFanPatches(in Shape shape, in Fan fan, List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs,
+        List<CsgSourcePatch> target)
     {
         int center = fan.first + fan.rimCount;
         for (int side = 0; side + 1 < fan.rimCount; side++)
         {
             int a = fan.first + side, b = a + 1;
-            target.Add(TrianglePatch(verts, normals, center, fan.reverse ? b : a, fan.reverse ? a : b, fan.surface, fan.kind, true,
+            target.Add(TrianglePatch(verts, normals, uvs, center, fan.reverse ? b : a, fan.reverse ? a : b, fan.surface, fan.kind, true,
                 CellId(shape, fan.solidStep, side)));
         }
     }
@@ -265,13 +285,15 @@ public partial class Greypipe
         });
     }
 
-    static CsgSourcePatch QuadPatch(List<Vector3> verts, List<Vector3> normals, int i0, int i1, int i2, int i3,
+    static CsgSourcePatch QuadPatch(List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, int i0, int i1, int i2, int i3,
         int strip, int stripIndex, int surface, CsgSourceKind kind, int cell)
     {
         return new CsgSourcePatch
         {
             p0 = verts[i0], p1 = verts[i1], p2 = verts[i2], p3 = verts[i3],
             n0 = normals[i0], n1 = normals[i1], n2 = normals[i2], n3 = normals[i3],
+            uv0 = uvs[i0], uv1 = uvs[i1], uv2 = uvs[i2], uv3 = uvs[i3],
+            hasUv = true,
             quad = true,
             strip = strip,
             stripIndex = stripIndex,
@@ -283,13 +305,15 @@ public partial class Greypipe
         };
     }
 
-    static CsgSourcePatch TrianglePatch(List<Vector3> verts, List<Vector3> normals, int a, int b, int c,
+    static CsgSourcePatch TrianglePatch(List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, int a, int b, int c,
         int surface, CsgSourceKind kind, bool flat, int cell)
     {
         return new CsgSourcePatch
         {
             p0 = verts[a], p1 = verts[b], p2 = verts[c], p3 = verts[c],
             n0 = normals[a], n1 = normals[b], n2 = normals[c], n3 = normals[c],
+            uv0 = uvs[a], uv1 = uvs[b], uv2 = uvs[c], uv3 = uvs[c],
+            hasUv = true,
             flat = flat,
             surface = surface,
             kind = kind,

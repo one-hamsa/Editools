@@ -5,147 +5,25 @@ using UnityEngine;
 public partial class Greyroad
 {
     // ─── Gaps API ───────────────────────────────────────────────
+    // What each member does: IGreyGapPath. The gap list logic: GreyPathGaps.
 
     /// <summary>Shortest gap, in path parameter units (segment index + length fraction).</summary>
-    public const float MinGapSpan = 0.001f;
+    public const float MinGapSpan = GreyPathGaps.MinSpan;
 
     bool HasGaps => !IsLedge && _gaps != null && _gaps.Count > 0;
 
     public int GapCount => _gaps.Count;
 
-    /// <summary>
-    /// A gap as a path parameter range: x = start, y = end. On a closed road a gap can run across the first
-    /// vertex: its end then lies past the path's end, by up to one loop (<see cref="SegmentCount"/>).
-    /// </summary>
     public Vector2 GetGap(int index) => _gaps[index];
 
-    /// <summary>
-    /// Hides the mesh between two path parameters; overlapping or touching gaps merge. On a closed road the
-    /// two parameters can lie outside the path (below 0 or past its end): the gap then runs across the first
-    /// vertex. Rebuild afterwards.
-    /// </summary>
-    public void AddGap(float from, float to)
-    {
-        float max = SegmentCount;
-        bool closed = IsClosed;
-        float start = Mathf.Min(from, to), end = Mathf.Max(from, to);
-        if (closed) end = start + Mathf.Min(end - start, max);
-        else
-        {
-            start = Mathf.Clamp(start, 0f, max);
-            end = Mathf.Clamp(end, 0f, max);
-        }
-        if (end - start < MinGapSpan) return;
-        // On a loop a stored gap also lies one loop before and one loop after where it is stored.
-        int turns = closed ? 1 : 0;
-        bool merged = true;
-        while (merged)
-        {
-            merged = false;
-            for (int i = _gaps.Count - 1; i >= 0; i--)
-            {
-                var gap = _gaps[i];
-                for (int turn = -turns; turn <= turns; turn++)
-                {
-                    float x = gap.x + turn * max, y = gap.y + turn * max;
-                    if (y < start || x > end) continue;
-                    start = Mathf.Min(start, x);
-                    end = Mathf.Max(end, y);
-                    _gaps.RemoveAt(i);
-                    merged = true;
-                    break;
-                }
-            }
-        }
-        InsertGap(start, end, closed ? max : 0f);
-    }
+    public void AddGap(float from, float to) => GreyPathGaps.Add(_gaps, from, to, SegmentCount, IsClosed);
 
-    /// <summary>
-    /// Stores a gap in path order and returns its index. <paramref name="loop"/> is the segment count of a
-    /// closed road (0 = an open road): the gap's start is brought onto the path and the gap is at most one loop long.
-    /// </summary>
-    int InsertGap(float start, float end, float loop)
-    {
-        if (loop > 0f)
-        {
-            float span = Mathf.Min(end - start, loop);
-            start = Mathf.Repeat(start, loop);
-            if (start >= loop) start = 0f;
-            end = start + span;
-        }
-        int index = 0;
-        while (index < _gaps.Count && _gaps[index].x < start) index++;
-        _gaps.Insert(index, new Vector2(start, end));
-        return index;
-    }
+    public int GapIndexAt(float param) => GreyPathGaps.IndexAt(_gaps, param, SegmentCount, IsClosed);
 
-    /// <summary>Index of the gap that covers a path parameter, or -1.</summary>
-    public int GapIndexAt(float param)
-    {
-        float loop = IsClosed ? SegmentCount : 0f;
-        for (int i = 0; i < _gaps.Count; i++)
-        {
-            if (param >= _gaps[i].x && param <= _gaps[i].y) return i;
-            if (loop > 0f && param + loop >= _gaps[i].x && param + loop <= _gaps[i].y) return i;
-        }
-        return -1;
-    }
-
-    /// <summary>Shows the mesh of a gap again. Rebuild afterwards.</summary>
     public void RemoveGap(int index) => _gaps.RemoveAt(index);
 
-    /// <summary>
-    /// Moves the start (or, with <paramref name="atEnd"/>, the end) of a gap to a path parameter,
-    /// kept between the neighbouring gaps and at least <see cref="MinGapSpan"/> long. On a closed road the
-    /// end can move across the first vertex, which can change the gap's index. Returns the gap's index
-    /// afterwards. Rebuild afterwards.
-    /// </summary>
     public int SetGapEnd(int index, bool atEnd, float param)
-    {
-        var gap = _gaps[index];
-        if (IsClosed)
-        {
-            float loop = SegmentCount, span = gap.y - gap.x;
-            int count = _gaps.Count;
-            if (atEnd)
-            {
-                // Room up to the next gap round the loop; the whole loop when this is the only gap.
-                float room = count > 1 ? Mathf.Repeat(_gaps[(index + 1) % count].x - gap.x, loop) : loop;
-                gap.y = gap.x + LoopSpanTo(Mathf.Repeat(param - gap.x, loop), span, loop, MinGapSpan, room);
-            }
-            else
-            {
-                float room = count > 1 ? Mathf.Repeat(gap.y - _gaps[(index + count - 1) % count].y, loop) : loop;
-                gap.x = gap.y - LoopSpanTo(Mathf.Repeat(gap.y - param, loop), span, loop, MinGapSpan, room);
-            }
-            _gaps.RemoveAt(index);
-            return InsertGap(gap.x, gap.y, loop);
-        }
-        if (atEnd)
-        {
-            float max = index + 1 < _gaps.Count ? _gaps[index + 1].x : SegmentCount;
-            gap.y = Mathf.Clamp(param, gap.x + MinGapSpan, max);
-        }
-        else
-        {
-            float min = index > 0 ? _gaps[index - 1].y : 0f;
-            gap.x = Mathf.Clamp(param, min, gap.y - MinGapSpan);
-        }
-        _gaps[index] = gap;
-        return index;
-    }
-
-    /// <summary>
-    /// New length of a range on a loop when one of its ends moves to a path parameter. <paramref name="target"/>
-    /// is the length that puts the end there, measured round the loop from the end that stays;
-    /// <paramref name="previous"/> is the length before. An end moved past the end that stays would jump
-    /// between the shortest and the longest range; it stops at that limit instead.
-    /// </summary>
-    static float LoopSpanTo(float target, float previous, float loop, float min, float max)
-    {
-        if (Mathf.Abs(target - previous) > loop * 0.5f) target = previous > loop * 0.5f ? max : min;
-        return Mathf.Clamp(target, min, max);
-    }
+        => GreyPathGaps.SetEnd(_gaps, index, atEnd, param, SegmentCount, IsClosed);
 
     /// <summary>
     /// The road stopped being a loop of <paramref name="loop"/> segments. A gap across its first vertex becomes
@@ -153,15 +31,7 @@ public partial class Greyroad
     /// </summary>
     void ClampRangesToOpenPath(int loop)
     {
-        int last = _gaps.Count - 1;
-        // The gap across the first vertex is the last one stored.
-        if (last >= 0 && _gaps[last].y > loop)
-        {
-            Vector2 gap = _gaps[last];
-            _gaps[last] = new Vector2(gap.x, loop);
-            float end = Mathf.Min(gap.y - loop, _gaps[0].x);
-            if (end >= MinGapSpan) _gaps.Insert(0, new Vector2(0f, end));
-        }
+        GreyPathGaps.SplitAtOpenedLoop(_gaps, loop);
         foreach (var ledge in _ledges)
         {
             // Legitimate filter: a deleted ledge stays in the list until the next rebuild drops it.
@@ -263,9 +133,9 @@ public partial class Greyroad
         }
         float loop = _ledgeSource.SegmentCount, span = _ledgeEnd - _ledgeStart;
         if (atEnd)
-            SetLedgeRange(_ledgeStart, _ledgeStart + LoopSpanTo(Mathf.Repeat(param - _ledgeStart, loop), span, loop, MinLedgeSpan, loop));
+            SetLedgeRange(_ledgeStart, _ledgeStart + GreyPathGaps.LoopSpanTo(Mathf.Repeat(param - _ledgeStart, loop), span, loop, MinLedgeSpan, loop));
         else
-            SetLedgeRange(_ledgeEnd - LoopSpanTo(Mathf.Repeat(_ledgeEnd - param, loop), span, loop, MinLedgeSpan, loop), _ledgeEnd);
+            SetLedgeRange(_ledgeEnd - GreyPathGaps.LoopSpanTo(Mathf.Repeat(_ledgeEnd - param, loop), span, loop, MinLedgeSpan, loop), _ledgeEnd);
     }
 
     /// <summary>

@@ -6,8 +6,8 @@ using UnityEngine.Pool;
 /// <summary>
 /// Pipe Clone. Clone (Greypipe Inspector) creates a second pipe in the same place that shares the
 /// source's spline (the shared spline on <see cref="Greypipe"/>): a spline edit to either pipe
-/// changes both. Transform, girth, shell, subdivisions, caps, renderer settings and Booleans stay
-/// per pipe.
+/// changes both. Transform, girth, shell, subdivisions, texture mapping, caps, gaps, renderer settings
+/// and Booleans stay per pipe.
 /// </summary>
 static partial class GPEdit
 {
@@ -35,12 +35,17 @@ static partial class GPEdit
         clone.BaseGirth = source.BaseGirth;
         clone.LengthSubdivMultiplier = source.LengthSubdivMultiplier;
         clone.GirthSubdivMultiplier = source.GirthSubdivMultiplier;
+        clone.UvUMultiplier = source.UvUMultiplier;
+        clone.UvVMultiplier = source.UvVMultiplier;
+        clone.UvUOffset = source.UvUOffset;
+        clone.UvVOffset = source.UvVOffset;
         clone.ArcStartDegrees = source.ArcStartDegrees;
         clone.ArcEndDegrees = source.ArcEndDegrees;
         clone.StartCap = source.StartCap;
         clone.EndCap = source.EndCap;
         clone.DoubleSided = source.DoubleSided;
         clone.ShellWidth = source.ShellWidth;
+        clone.CopyGapsFrom(source);
 
         using var sharedScope = ListPool<Greypipe>.Get(out var shared);
         source.GetSharedSplinePipes(shared);

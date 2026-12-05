@@ -13,6 +13,8 @@ public partial class Greypipe
     {
         public Vector3 position, forward, right, up;
         public float radius, innerRadius;
+        public float param; // segment index + fraction of that segment's length
+        public float arcLen; // local path length from the path's start; the V texture coordinate runs on it
     }
 
     /// <summary>
@@ -29,8 +31,54 @@ public partial class Greypipe
         public bool closedArc;
         // The path is a loop: the last ring is the first ring, and the pipe has no end faces.
         public bool loop;
+        // The end has a cap. False at an end that faces a gap, which is an open end whatever the caps are.
+        public bool startCapped, endCapped;
+        // Added to the ids of this shape's cells in the Boolean solid: each piece of a pipe with gaps has ids of its own.
+        public int firstCell;
+        // Multipliers and offsets of the U and the V texture coordinate.
+        public Vector2 uvScale, uvOffset;
+        // Scale on the path length that makes V repeat a whole number of times round a closed path; 1 on an open one.
+        public float uvLoopFit;
 
         public bool HasCavity => hollowLast > hollowFirst;
+
+        /// <summary>
+        /// Texture coordinate on a wall: U spans 0-1 round the covered arc, V repeats by path length. U runs
+        /// against the side order on the outer wall and with it on the inner wall, so the texture is not
+        /// mirrored on the side either wall is seen from.
+        /// </summary>
+        public readonly Vector2 WallUv(in Ring ring, int side, bool outerWall)
+        {
+            float around = side / (float)sides;
+            return Uv(outerWall ? 1f - around : around, ring.arcLen * uvLoopFit);
+        }
+
+        /// <summary>
+        /// Texture coordinate on a flat face at a ring, for a point <paramref name="across"/> the
+        /// cross-section from the path (x along the ring's right, y along its up): U spans 0-1 across the
+        /// outer wall's diameter, left to right seen from the side <paramref name="normal"/> points to, and
+        /// V is the height above the outer wall's lowest point.
+        /// </summary>
+        public readonly Vector2 FlatFaceUv(in Ring ring, Vector2 across, Vector3 normal)
+        {
+            float u = ring.radius > 1e-6f ? 0.5f + across.x / (2f * ring.radius) : 0.5f;
+            // A face that looks along the path is seen with the ring's right on the left.
+            bool mirrored = Vector3.Dot(normal, ring.forward) > 0f;
+            return Uv(mirrored ? 1f - u : u, across.y + ring.radius);
+        }
+
+        /// <summary>
+        /// Texture coordinate on a long edge of an open arc, <paramref name="distance"/> from the path: U
+        /// spans 0-1 from the path to the outer wall, V repeats by path length. U runs the other way on the
+        /// edge at the arc's start, so the texture is not mirrored on either edge.
+        /// </summary>
+        public readonly Vector2 ArcEdgeUv(in Ring ring, float distance, bool atArcEnd)
+        {
+            float u = ring.radius > 1e-6f ? distance / ring.radius : 0f;
+            return Uv(atArcEnd ? u : 1f - u, ring.arcLen * uvLoopFit);
+        }
+
+        readonly Vector2 Uv(float u, float v) => new Vector2(u * uvScale.x + uvOffset.x, v * uvScale.y + uvOffset.y);
 
         /// <summary>
         /// True when a disc over the whole cross-section is built in two parts, split at the inner wall's
@@ -59,6 +107,11 @@ public partial class Greypipe
             hollowLast = hollowLast,
             closedArc = arcSweep >= 360f,
             loop = IsClosed,
+            startCapped = _startCap,
+            endCapped = _endCap,
+            uvScale = new Vector2(_uvUMultiplier, _uvVMultiplier),
+            uvOffset = new Vector2(_uvUOffset, _uvVOffset),
+            uvLoopFit = 1f,
         };
 
         float startAngle = arcStart * Mathf.Deg2Rad;
@@ -97,9 +150,16 @@ public partial class Greypipe
                 up = Vector3.Cross(forward, right).normalized,
                 radius = radius,
                 innerRadius = Mathf.Max(radius - _shellWidth, radius * k_MinInnerRadiusFraction),
+                param = s.param,
+                arcLen = s.arcLen,
             };
         }
-        if (shape.loop) CloseLoopRings(shape.rings);
+        if (shape.loop)
+        {
+            CloseLoopRings(shape.rings);
+            Ring[] rings = shape.rings;
+            shape.uvLoopFit = GreySplineMath.UvLoopFit((rings[rings.Length - 1].arcLen - rings[0].arcLen) * _uvVMultiplier);
+        }
         return shape;
     }
 
@@ -124,7 +184,11 @@ public partial class Greypipe
             ring.right = Quaternion.AngleAxis(twist * (travelled / length), ring.forward) * ring.right;
             ring.up = Vector3.Cross(ring.forward, ring.right).normalized;
         }
+        // The last ring keeps its own path parameter and path length, the path's end.
+        float lastParam = rings[last].param, lastArcLen = rings[last].arcLen;
         rings[last] = rings[0];
+        rings[last].param = lastParam;
+        rings[last].arcLen = lastArcLen;
     }
 
     /// <summary>Unit path direction for a spline tangent; the main axis where the tangent has no length.</summary>
@@ -220,10 +284,196 @@ public partial class Greypipe
                 position = Vector3.Lerp(a.position, b.position, t),
                 tangent  = Vector3.Lerp(a.tangent.normalized, b.tangent.normalized, t),
                 girth    = Mathf.Lerp(a.girth, b.girth, t),
+                param    = Mathf.Lerp(a.param, b.param, t),
+                arcLen   = Mathf.Lerp(a.arcLen, b.arcLen, t),
             });
             return i + 1;
         }
         return samples.Count - 1;
+    }
+
+    // ─── Gaps ───────────────────────────────────────────────────
+
+    /// <summary>
+    /// The shapes the mesh and the Boolean solid are built from: the whole pipe, or with gaps one shape per
+    /// stretch between them. A stretch keeps the rings the whole pipe has there, with a ring added where a
+    /// gap begins or ends, so nothing outside a gap moves. Its end at a gap is an open end.
+    /// </summary>
+    void BuildPieces(float density, List<Shape> pieces)
+    {
+        Shape whole = BuildShape(density);
+        if (!HasGaps)
+        {
+            pieces.Add(whole);
+            return;
+        }
+        using var stretchesScope = ListPool<GreyPathGaps.Stretch>.Get(out var stretches);
+        bool joinsAtFirstVertex = GreyPathGaps.CollectStretches(_gaps, SegmentCount, IsClosed, stretches);
+        float max = SegmentCount;
+        bool hasFirst = false, hasLast = false;
+        foreach (var stretch in stretches)
+        {
+            // Legitimate filter: a stretch too short for a ring step has no mesh.
+            if (!TryCutPiece(whole, stretch, out Shape piece)) continue;
+            pieces.Add(piece);
+            hasFirst |= stretch.start <= 0f;
+            hasLast |= stretch.end >= max;
+        }
+        if (joinsAtFirstVertex && hasFirst && hasLast && pieces.Count >= 2)
+            JoinPiecesAtLoopSeam(pieces, whole.rings[whole.rings.Length - 1].arcLen - whole.rings[0].arcLen);
+
+        int firstCell = 0;
+        for (int i = 0; i < pieces.Count; i++)
+        {
+            Shape piece = pieces[i];
+            piece.firstCell = firstCell;
+            firstCell += (piece.rings.Length - 1) * piece.sides;
+            pieces[i] = piece;
+        }
+    }
+
+    /// <summary>The part of the whole pipe's shape over one stretch of its path. False when the stretch holds no ring step.</summary>
+    static bool TryCutPiece(in Shape whole, GreyPathGaps.Stretch stretch, out Shape piece)
+    {
+        piece = default;
+        Ring[] rings = whole.rings;
+        float from = RingPlaceAt(rings, stretch.start), to = RingPlaceAt(rings, stretch.end);
+        if (to <= from) return false;
+
+        using var cutScope = ListPool<Ring>.Get(out var cut);
+        // Where each ring of the piece lies on the whole pipe, in ring steps: the cavity's range is given in those.
+        using var placesScope = ListPool<float>.Get(out var places);
+        int firstWhole = Mathf.CeilToInt(from), lastWhole = Mathf.FloorToInt(to);
+        if (from < firstWhole)
+        {
+            cut.Add(RingBetween(rings[firstWhole - 1], rings[firstWhole], from - (firstWhole - 1), stretch.start));
+            places.Add(from);
+        }
+        for (int i = firstWhole; i <= lastWhole; i++)
+        {
+            cut.Add(rings[i]);
+            places.Add(i);
+        }
+        if (to > lastWhole)
+        {
+            cut.Add(RingBetween(rings[lastWhole], rings[lastWhole + 1], to - lastWhole, stretch.end));
+            places.Add(to);
+        }
+        if (cut.Count < 2) return false;
+
+        int hollowFirst = 0, hollowLast = -1;
+        if (whole.HasCavity)
+        {
+            hollowFirst = cut.Count;
+            for (int i = 0; i < cut.Count; i++)
+            {
+                if (places[i] < whole.hollowFirst || places[i] > whole.hollowLast) continue;
+                hollowFirst = Mathf.Min(hollowFirst, i);
+                hollowLast = i;
+            }
+            // The stretch lies in the wall of a cap.
+            if (hollowLast <= hollowFirst)
+            {
+                hollowFirst = 0;
+                hollowLast = -1;
+            }
+        }
+
+        piece = whole;
+        piece.rings = cut.ToArray();
+        piece.hollowFirst = hollowFirst;
+        piece.hollowLast = hollowLast;
+        piece.loop = false;
+        // A closed pipe has no caps: every end of a piece of it faces a gap.
+        piece.startCapped = whole.startCapped && !whole.loop && !stretch.startsAtGap;
+        piece.endCapped = whole.endCapped && !whole.loop && !stretch.endsAtGap;
+        return true;
+    }
+
+    /// <summary>
+    /// Where a path parameter lies on the rings, in ring steps: a ring's index plus the fraction of the step
+    /// after it. A spot within <see cref="k_RingMergeFraction"/> of a ring is that ring, so no piece gets a
+    /// ring step of almost no length.
+    /// </summary>
+    static float RingPlaceAt(Ring[] rings, float param)
+    {
+        int last = rings.Length - 1;
+        if (param <= rings[0].param) return 0f;
+        for (int i = 0; i < last; i++)
+        {
+            float a = rings[i].param, b = rings[i + 1].param;
+            if (param > b) continue;
+            float t = b - a > 1e-6f ? (param - a) / (b - a) : 1f;
+            if (t < k_RingMergeFraction) return i;
+            return t > 1f - k_RingMergeFraction ? i + 1 : i + t;
+        }
+        return last;
+    }
+
+    /// <summary>A ring on the wall between two rings next to each other, at a fraction of the step between them.</summary>
+    static Ring RingBetween(in Ring a, in Ring b, float t, float param)
+    {
+        Vector3 forward = Vector3.Slerp(a.forward, b.forward, t).normalized;
+        Vector3 right = Vector3.Slerp(a.right, b.right, t);
+        right = (right - Vector3.Dot(right, forward) * forward).normalized;
+        return new Ring
+        {
+            position = Vector3.Lerp(a.position, b.position, t),
+            forward = forward,
+            right = right,
+            up = Vector3.Cross(forward, right).normalized,
+            radius = Mathf.Lerp(a.radius, b.radius, t),
+            innerRadius = Mathf.Lerp(a.innerRadius, b.innerRadius, t),
+            param = param,
+            arcLen = Mathf.Lerp(a.arcLen, b.arcLen, t),
+        };
+    }
+
+    /// <summary>
+    /// Joins a closed pipe's last piece (which ends on the first vertex) and its first piece (which starts
+    /// there) into one, in path order. The last piece's path lengths go one loop length down, so the texture
+    /// runs on across the first vertex.
+    /// </summary>
+    static void JoinPiecesAtLoopSeam(List<Shape> pieces, float loopLength)
+    {
+        Shape first = pieces[0], last = pieces[pieces.Count - 1];
+        var rings = new Ring[last.rings.Length + first.rings.Length - 1];
+        Array.Copy(last.rings, rings, last.rings.Length);
+        for (int i = 0; i < last.rings.Length; i++) rings[i].arcLen -= loopLength;
+        // The first piece's first ring is the last piece's last ring.
+        Array.Copy(first.rings, 1, rings, last.rings.Length, first.rings.Length - 1);
+        Shape joined = last;
+        joined.rings = rings;
+        joined.endCapped = first.endCapped;
+        // A closed pipe has no caps, so its cavity runs through both pieces.
+        if (last.HasCavity && first.HasCavity) joined.hollowLast = last.rings.Length - 1 + first.hollowLast;
+        else
+        {
+            joined.hollowFirst = 0;
+            joined.hollowLast = -1;
+        }
+        pieces[0] = joined;
+        pieces.RemoveAt(pieces.Count - 1);
+    }
+
+    public void GetGapPathWorld(List<GreyPathGaps.PathPoint> result)
+    {
+        result.Clear();
+        // Legitimate filter: a pipe without a path has nothing to pick or draw.
+        if (_vertices == null || _vertices.Count < 2) return;
+        Shape shape = BuildShape(ComputeEffectiveDensity());
+        foreach (Ring ring in shape.rings)
+        {
+            Vector3 position = transform.TransformPoint(ring.position);
+            result.Add(new GreyPathGaps.PathPoint
+            {
+                param      = ring.param,
+                position   = position,
+                halfAcross = transform.TransformVector(ring.right * ring.radius),
+                center     = position,
+                tangent    = transform.TransformDirection(ring.forward),
+            });
+        }
     }
 
     // ─── Surfaces ───────────────────────────────────────────────
@@ -281,7 +531,7 @@ public partial class Greypipe
     /// <paramref name="includeHidden"/> the faces that are not rendered and only close the pipe's Boolean
     /// solid are added too (the open ends and the arc edges of a pipe without a shell).
     /// </summary>
-    void BuildSurfaces(in Shape shape, bool includeHidden, List<Vector3> verts, List<Vector3> normals,
+    void BuildSurfaces(in Shape shape, bool includeHidden, List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs,
         List<Grid> grids, List<Fan> fans)
     {
         Ring[] rings = shape.rings;
@@ -290,7 +540,7 @@ public partial class Greypipe
 
         grids.Add(new Grid { first = verts.Count, rows = rings.Length, columns = columns, alongPath = true, surface = k_OuterWall });
         for (int i = 0; i <= last; i++)
-            AddRingVertices(rings[i], shape.directions, rings[i].radius, 1f, default, verts, normals);
+            AddRingVertices(shape, rings[i], rings[i].radius, 1f, default, verts, normals, uvs);
 
         if (shape.HasCavity)
         {
@@ -300,28 +550,28 @@ public partial class Greypipe
                 flip = true, alongPath = true, step = shape.hollowFirst, surface = k_InnerWall,
             });
             for (int i = shape.hollowFirst; i <= shape.hollowLast; i++)
-                AddRingVertices(rings[i], shape.directions, rings[i].innerRadius, -1f, default, verts, normals);
+                AddRingVertices(shape, rings[i], rings[i].innerRadius, -1f, default, verts, normals, uvs);
         }
 
         if (!shape.loop)
         {
-            AddEndFace(shape, true, includeHidden, verts, normals, grids, fans);
-            AddEndFace(shape, false, includeHidden, verts, normals, grids, fans);
+            AddEndFace(shape, true, includeHidden, verts, normals, uvs, grids, fans);
+            AddEndFace(shape, false, includeHidden, verts, normals, uvs, grids, fans);
         }
 
         // The inner side of a cap's wall, where the cavity ends.
         if (shape.HasCavity && shape.hollowFirst > 0)
-            fans.Add(AddFan(rings[shape.hollowFirst], shape.directions, rings[shape.hollowFirst].innerRadius,
+            fans.Add(AddFan(shape, rings[shape.hollowFirst], rings[shape.hollowFirst].innerRadius,
                 rings[shape.hollowFirst].forward, false, shape.hollowFirst - 1, shape.hollowFirst, shape.hollowFirst - 1,
-                k_StartCavityFace, CsgSourceKind.Visible, verts, normals));
+                k_StartCavityFace, CsgSourceKind.Visible, verts, normals, uvs));
         if (shape.HasCavity && shape.hollowLast < last)
-            fans.Add(AddFan(rings[shape.hollowLast], shape.directions, rings[shape.hollowLast].innerRadius,
+            fans.Add(AddFan(shape, rings[shape.hollowLast], rings[shape.hollowLast].innerRadius,
                 -rings[shape.hollowLast].forward, true, shape.hollowLast - 1, shape.hollowLast, shape.hollowLast,
-                k_EndCavityFace, CsgSourceKind.Visible, verts, normals));
+                k_EndCavityFace, CsgSourceKind.Visible, verts, normals, uvs));
 
         if (shape.closedArc) return;
-        AddArcEdge(shape, false, includeHidden, verts, normals, grids);
-        AddArcEdge(shape, true, includeHidden, verts, normals, grids);
+        AddArcEdge(shape, false, includeHidden, verts, normals, uvs, grids);
+        AddArcEdge(shape, true, includeHidden, verts, normals, uvs, grids);
     }
 
     /// <summary>
@@ -329,7 +579,7 @@ public partial class Greypipe
     /// of quads between the inner and the outer wall; else it is a disc over the whole cross-section.
     /// </summary>
     void AddEndFace(in Shape shape, bool isStart, bool includeHidden, List<Vector3> verts, List<Vector3> normals,
-        List<Grid> grids, List<Fan> fans)
+        List<Vector2> uvs, List<Grid> grids, List<Fan> fans)
     {
         int last = shape.rings.Length - 1;
         int step = isStart ? 0 : last - 1;
@@ -342,25 +592,26 @@ public partial class Greypipe
         if (ringOfQuads)
         {
             grids.Add(new Grid { first = verts.Count, rows = 2, columns = shape.sides + 1, flip = !isStart, step = step, surface = surface });
-            AddRingVertices(ring, shape.directions, ring.innerRadius, 0f, outward, verts, normals);
-            AddRingVertices(ring, shape.directions, ring.radius, 0f, outward, verts, normals);
+            AddRingVertices(shape, ring, ring.innerRadius, 0f, outward, verts, normals, uvs);
+            AddRingVertices(shape, ring, ring.radius, 0f, outward, verts, normals, uvs);
             if (cavityReachesEnd) return;
         }
 
         // The disc shows as a cap, and on any pipe with a shell (its end is then solid). On an open pipe
         // without a shell it only closes the Boolean solid.
-        bool capped = isStart ? _startCap : _endCap;
+        bool capped = isStart ? shape.startCapped : shape.endCapped;
         var kind = capped || _shellWidth > 0f ? CsgSourceKind.Visible : CsgSourceKind.Hidden;
         if (kind == CsgSourceKind.Hidden && !includeHidden) return;
-        fans.Add(AddFan(ring, shape.directions, ringOfQuads ? ring.innerRadius : ring.radius, outward, isStart, step, step, step,
-            surface, kind, verts, normals));
+        fans.Add(AddFan(shape, ring, ringOfQuads ? ring.innerRadius : ring.radius, outward, isStart, step, step, step,
+            surface, kind, verts, normals, uvs));
     }
 
     /// <summary>
     /// The flat faces along one long edge of an open arc. They reach from the outer wall to the inner wall
     /// where the pipe is hollow, and to the path itself where it is not.
     /// </summary>
-    void AddArcEdge(in Shape shape, bool atArcEnd, bool includeHidden, List<Vector3> verts, List<Vector3> normals, List<Grid> grids)
+    void AddArcEdge(in Shape shape, bool atArcEnd, bool includeHidden, List<Vector3> verts, List<Vector3> normals,
+        List<Vector2> uvs, List<Grid> grids)
     {
         int last = shape.rings.Length - 1;
         if (!shape.HasCavity)
@@ -368,20 +619,20 @@ public partial class Greypipe
             // Without a shell the pipe is one surface, and this face only closes its Boolean solid.
             var kind = _shellWidth > 0f ? CsgSourceKind.Visible : CsgSourceKind.Hidden;
             if (kind == CsgSourceKind.Visible || includeHidden)
-                grids.Add(AddArcEdgeRows(shape, atArcEnd, 0, last, true, false, kind, verts, normals));
+                grids.Add(AddArcEdgeRows(shape, atArcEnd, 0, last, true, false, kind, verts, normals, uvs));
             return;
         }
         // The wall of a cap is solid to the path; its rows carry the inner wall's radius too, so they
         // meet the rows of the hollow part vertex to vertex.
         if (shape.hollowFirst > 0)
-            grids.Add(AddArcEdgeRows(shape, atArcEnd, 0, shape.hollowFirst, true, true, CsgSourceKind.Visible, verts, normals));
-        grids.Add(AddArcEdgeRows(shape, atArcEnd, shape.hollowFirst, shape.hollowLast, false, true, CsgSourceKind.Visible, verts, normals));
+            grids.Add(AddArcEdgeRows(shape, atArcEnd, 0, shape.hollowFirst, true, true, CsgSourceKind.Visible, verts, normals, uvs));
+        grids.Add(AddArcEdgeRows(shape, atArcEnd, shape.hollowFirst, shape.hollowLast, false, true, CsgSourceKind.Visible, verts, normals, uvs));
         if (shape.hollowLast < last)
-            grids.Add(AddArcEdgeRows(shape, atArcEnd, shape.hollowLast, last, true, true, CsgSourceKind.Visible, verts, normals));
+            grids.Add(AddArcEdgeRows(shape, atArcEnd, shape.hollowLast, last, true, true, CsgSourceKind.Visible, verts, normals, uvs));
     }
 
     static Grid AddArcEdgeRows(in Shape shape, bool atArcEnd, int firstRing, int lastRing, bool toPath, bool innerColumn,
-        CsgSourceKind kind, List<Vector3> verts, List<Vector3> normals)
+        CsgSourceKind kind, List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs)
     {
         Vector2 direction = shape.directions[atArcEnd ? shape.sides : 0];
         var grid = new Grid
@@ -398,10 +649,21 @@ public partial class Greypipe
             // The way the arc sweeps at this edge; the face at the arc's start looks against it.
             Vector3 sweep = ring.up * direction.x - ring.right * direction.y;
             Vector3 normal = atArcEnd ? sweep : -sweep;
-            if (toPath) { verts.Add(ring.position); normals.Add(normal); }
-            if (innerColumn) { verts.Add(ring.position + radial * ring.innerRadius); normals.Add(normal); }
+            if (toPath)
+            {
+                verts.Add(ring.position);
+                normals.Add(normal);
+                uvs.Add(shape.ArcEdgeUv(ring, 0f, atArcEnd));
+            }
+            if (innerColumn)
+            {
+                verts.Add(ring.position + radial * ring.innerRadius);
+                normals.Add(normal);
+                uvs.Add(shape.ArcEdgeUv(ring, ring.innerRadius, atArcEnd));
+            }
             verts.Add(ring.position + radial * ring.radius);
             normals.Add(normal);
+            uvs.Add(shape.ArcEdgeUv(ring, ring.radius, atArcEnd));
         }
         return grid;
     }
@@ -409,16 +671,20 @@ public partial class Greypipe
     /// <summary>
     /// Writes one vertex per side direction on a ring's circle of the given radius. The normals point along
     /// the radius times <paramref name="radialNormal"/> (1 = outward, -1 = inward), or all along
-    /// <paramref name="flatNormal"/> when that is 0.
+    /// <paramref name="flatNormal"/> when that is 0. The texture coordinates are a wall's with radial
+    /// normals and a flat face's with a flat normal.
     /// </summary>
-    static void AddRingVertices(in Ring ring, Vector2[] directions, float radius, float radialNormal, Vector3 flatNormal,
-        List<Vector3> verts, List<Vector3> normals)
+    static void AddRingVertices(in Shape shape, in Ring ring, float radius, float radialNormal, Vector3 flatNormal,
+        List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs)
     {
+        Vector2[] directions = shape.directions;
         for (int side = 0; side < directions.Length; side++)
         {
             Vector3 offset = ring.right * directions[side].x + ring.up * directions[side].y;
             verts.Add(ring.position + offset * radius);
             normals.Add(radialNormal != 0f ? offset * radialNormal : flatNormal);
+            uvs.Add(radialNormal != 0f ? shape.WallUv(ring, side, radialNormal > 0f)
+                : shape.FlatFaceUv(ring, directions[side] * radius, flatNormal));
         }
     }
 
@@ -426,17 +692,18 @@ public partial class Greypipe
     /// Writes one flat disc (or sector, on an open arc) on a ring: a rim of its own, so the flat normal
     /// does not flatten a wall's radial ones, plus the fan center.
     /// </summary>
-    static Fan AddFan(in Ring ring, Vector2[] directions, float radius, Vector3 normal, bool reverse, int stepA, int stepB,
-        int solidStep, int surface, CsgSourceKind kind, List<Vector3> verts, List<Vector3> normals)
+    static Fan AddFan(in Shape shape, in Ring ring, float radius, Vector3 normal, bool reverse, int stepA, int stepB,
+        int solidStep, int surface, CsgSourceKind kind, List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs)
     {
         var fan = new Fan
         {
-            first = verts.Count, rimCount = directions.Length, reverse = reverse,
+            first = verts.Count, rimCount = shape.directions.Length, reverse = reverse,
             stepA = stepA, stepB = stepB, solidStep = solidStep, surface = surface, kind = kind,
         };
-        AddRingVertices(ring, directions, radius, 0f, normal, verts, normals);
+        AddRingVertices(shape, ring, radius, 0f, normal, verts, normals, uvs);
         verts.Add(ring.position);
         normals.Add(normal);
+        uvs.Add(shape.FlatFaceUv(ring, Vector2.zero, normal));
         return fan;
     }
 
@@ -473,16 +740,18 @@ public partial class Greypipe
     }
 
     /// <summary>
-    /// Appends a copy of the geometry written so far: same positions, negated normals, reversed winding,
-    /// so the pipe also renders from the inside. The copy needs its own vertices to carry the normals.
+    /// Appends a copy of the geometry written so far: same positions and texture coordinates, negated
+    /// normals, reversed winding, so the pipe also renders from the inside. The copy needs its own vertices
+    /// to carry the normals.
     /// </summary>
-    static void AddInwardCopy(List<Vector3> verts, List<Vector3> normals, List<int> tris)
+    static void AddInwardCopy(List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<int> tris)
     {
         int vertCount = verts.Count, indexCount = tris.Count;
         for (int i = 0; i < vertCount; i++)
         {
             verts.Add(verts[i]);
             normals.Add(-normals[i]);
+            uvs.Add(uvs[i]);
         }
         for (int i = 0; i < indexCount; i += 3)
         {

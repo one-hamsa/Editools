@@ -84,7 +84,10 @@ static partial class GPEdit
     static partial void OnGreypipeSceneGUI(SceneView sv, Event e, Greypipe pipe)
     {
         s_pipeAdapter.Set(pipe);
+        // Gap handles come first; a press on one belongs to the gap (GPEditGap.cs).
+        if (OnGapHandles(sv, e, pipe, out int hoverGap, out bool hoverGapEnd)) return;
         OnSplineSceneGUI(sv, e, s_pipeAdapter);
+        if (e.type == EventType.Repaint && pipe.GapCount > 0) DrawGaps(pipe, s_gapPath, hoverGap, hoverGapEnd);
     }
 
     static partial void OnGreyroadSceneGUI(SceneView sv, Event e, Greyroad road)
@@ -97,10 +100,10 @@ static partial class GPEdit
         }
         s_roadAdapter.Set(road);
         // Gap handles come first; a press on one belongs to the gap (GPEditGap.cs).
-        if (OnRoadGapHandles(sv, e, road, out int hoverGap, out bool hoverGapEnd)) return;
+        if (OnGapHandles(sv, e, road, out int hoverGap, out bool hoverGapEnd)) return;
         OnSplineSceneGUI(sv, e, s_roadAdapter);
         OnRoadEdgeSceneGUI(sv, e, road);
-        if (e.type == EventType.Repaint && road.GapCount > 0) DrawRoadGaps(road, s_gapFrames, hoverGap, hoverGapEnd);
+        if (e.type == EventType.Repaint && road.GapCount > 0) DrawGaps(road, s_gapPath, hoverGap, hoverGapEnd);
     }
 
     static void OnSplineSceneGUI(SceneView sv, Event e, GPSpline sp)
@@ -273,10 +276,10 @@ static partial class GPEdit
                 return;
             }
         }
-        else if (e.button == 2 && sp.Obj is Greyroad gapRoad && HitSplineSegment(sp, e.mousePosition, out _, out _))
+        else if (e.button == 2 && sp.Obj is IGreyGapPath gapPath && HitSplineSegment(sp, e.mousePosition, out _, out _))
         {
-            // On a road an MMB drag along the spline hides that stretch; a click shows a hidden one again (GPEditGap.cs).
-            StartRoadGap(gapRoad, e);
+            // An MMB drag along the spline hides that stretch; a click shows a hidden one again (GPEditGap.cs).
+            StartGap(gapPath, e);
             return;
         }
         else return;
@@ -1340,7 +1343,8 @@ sealed class GPSplinePipe : GPSpline
     public override void SetHandleLength(int i, float len) => _p.SetVertexHandleLength(i, len);
     public override void ResetHandle(int i) => _p.ResetVertexHandle(i);
 
-    // Vertex count changes shift the anchors of the pipes linked to this one and to the pipes sharing its spline.
+    // Vertex count changes shift the anchors of the pipes linked to this one, and the same for each pipe
+    // sharing its spline, together with that pipe's gaps.
     public override void RegisterDependentsUndo(string name)
     {
         using var pipesScope = ListPool<Greypipe>.Get(out var pipes);
@@ -1350,6 +1354,7 @@ sealed class GPSplinePipe : GPSpline
         _p.GetSharedSplinePipes(shared);
         foreach (var pipe in shared)
         {
+            Undo.RegisterCompleteObjectUndo(pipe, name);
             pipe.GetBranches(pipes);
             foreach (var branch in pipes) Undo.RegisterCompleteObjectUndo(branch, name);
         }

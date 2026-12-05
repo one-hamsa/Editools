@@ -17,8 +17,9 @@ with screenshot capture, and a set of scene editing accelerators.
 - `Runtime/Greybox/GreyBooleanBake.cs` — editor bake of a Boolean, in three partial-class files: state and entry point, `GreyBooleanBake.Solid.cs` (solid construction), `GreyBooleanBake.Mesh.cs` (mesh output). It reads inputs only through the `GreyPrimitive` Boolean input members and names no primitive type
 - `Runtime/GreyGeometry/` — geometry core in its own assembly (`Editools.GreyGeometry`), which knows only engine math types: `CsgPolygon.cs` (planes, polygons), `CsgNode.cs` (BSP), `CsgSolid.cs`, `CsgCutter.cs`, `CsgCellSubtraction.cs` (cells), `CsgSourcePatch.cs`, `GreyFaceOutline.cs`, `GreyboxClipper.cs`, `GreySplineMath.cs`
 - `Runtime/Greybox/Greybox.cs` — deformable box primitive; stores 8 local-space corners, rebuilds procedural mesh on change
-- `Runtime/Greypipe/Greypipe.cs` — spline-based tube/pipe grey primitive: serialized fields, accessors and overrides. Partial-class files beside it: `Greypipe.Spline.cs`, `Greypipe.Links.cs` (branch anchors, shared splines), `Greypipe.Mesh.cs`, `Greypipe.BooleanSolid.cs`
+- `Runtime/Greypipe/Greypipe.cs` — spline-based tube/pipe grey primitive: serialized fields, accessors and overrides. Partial-class files beside it: `Greypipe.Spline.cs`, `Greypipe.Links.cs` (gaps, branch anchors, shared splines), `Greypipe.Mesh.cs`, `Greypipe.BooleanSolid.cs`
 - `Runtime/Greyroad/Greyroad.cs` — spline-based road grey primitive (with banking): serialized fields, accessors and overrides. Partial-class files beside it: `Greyroad.Spline.cs`, `Greyroad.Links.cs` (gaps, ledges, branch anchors), `Greyroad.Mesh.cs`, `Greyroad.BooleanSolid.cs`
+- `Runtime/Greybox/GreyPathGaps.cs` — gaps of a spline primitive: the `IGreyGapPath` interface (Greyroad and Greypipe implement it) and the gap list rules (add, merge, resize, shift with vertex changes, the stretches between gaps)
 - `Runtime/Greyquad/Greyquad.cs` — flat quad grey primitive (center pivot, +Y normal, no collider)
 - `Runtime/Greybox/GreySymmetryPlane.cs` — mirror plane for the grey primitives under it (settings, handle and generated-object references)
 - `Runtime/Greybox/GreySymmetryPlaneHandle.cs` — the object that positions the mirror plane; draws it in the Scene View with Gizmos on or off
@@ -53,7 +54,7 @@ with screenshot capture, and a set of scene editing accelerators.
 - `Editor/GPEditMode/GPEditPipeClone.cs` — Greypipe Clone (a second pipe that shares the source's spline) and its Unlink
 - `Editor/GPEditMode/GPEditRoadClone.cs` — Greyroad Clone (a second road that shares the source's spline) and its Unlink
 - `Editor/GPEditMode/GPEditLoop.cs` — closed loops of roads and pipes (the merge of two end vertices after a drag, Closed Loop in the Inspector)
-- `Editor/GPEditMode/GPEditGap.cs` — Greyroad gaps (MMB drag along a road's spline hides that stretch)
+- `Editor/GPEditMode/GPEditGap.cs` — gaps of roads and pipes (MMB drag along the spline hides that stretch); works on `IGreyGapPath`
 - `Editor/GPEditMode/GPEditShared.cs` — shared hover math/colors (independent of QuickTransform)
 - `Editor/GPEditMode/GPEditTooltip.cs` — Scene View tooltip for the selected primitive type
 - `Editor/GPEditMode/GPWindowOverlay.cs` — floating Scene View panel + `duringSceneGui` hook lifecycle
@@ -217,9 +218,9 @@ the selected objects. Edit Mode supplies the selection as points
 (`GPEditSubSelectionTransform.cs`: box corners, spline vertex positions, ledge corners; a point
 shared by several selected elements counts once) and each drag event applies one world-space
 transform to their positions at the press.
-- The bounding box wraps the points. One owning primitive: the box is on that primitive's axes.
-  Several: the tightest of the world axes and the primitives' axes. The orientation is fixed at the
-  press and turns with a rotate.
+- The bounding box wraps the points. Global: the box is on the world axes. Local, one owning
+  primitive: the box is on that primitive's axes. Local, several: the tightest of the world axes
+  and the primitives' axes. In Local the orientation is fixed at the press and turns with a rotate.
 - W, E and R, their hover regions and their modifiers are the object ones. Shift does not
   duplicate.
 - A single-axis scale goes down to zero (objects stop at 0.01): dragging the face to the opposite
@@ -242,10 +243,17 @@ already under way runs on. Edit Mode still draws its handles, without hover, and
 gizmos are drawn over them: its Scene View hook is kept after Edit Mode's
 (`QuickTransform.DrawOverEarlierHooks`, called from `GPEdit.Subscribe`).
 
-**Bounding Box:**
-- Single selection: OBB aligned to object's local axes (encompasses all child MeshRenderers
-  and SkinnedMeshRenderers via mesh-local bounds, not inflated renderer.bounds)
-- Multi-selection: OBB using whichever target's rotation (or world axes) yields the
+**Bounding Box:** follows Unity's tool handle rotation toggle (Local / Global,
+`Tools.pivotRotation`), read while no operation runs; an operation keeps the alignment it
+started with.
+- **Global:** the smallest box on the world axes around the selection (the corners of every
+  child renderer's mesh-local bounds, or the sub-object points). Face normals and edge
+  directions, and so the move planes, rotation axes and scale axes, are the world axes. The box
+  is refitted on the world axes during a drag; it does not turn with a rotate. An object's
+  scale is still applied to its best-matching local axis (see R = Scale).
+- **Local**, single selection: OBB aligned to object's local axes (encompasses all child
+  MeshRenderers and SkinnedMeshRenderers via mesh-local bounds, not inflated renderer.bounds)
+- **Local**, multi-selection: OBB using whichever target's rotation (or world axes) yields the
   smallest box around the selection; world axes win unless a rotation is ≥1% tighter
 - Sub-object selection: see **Sub-objects** above
 - Minimum extent clamped to 0.05 to prevent degenerate boxes
@@ -588,7 +596,7 @@ manager. The manager and primitive share the creation Undo step.
 - **Pivot at center-bottom**: default Y range `[0, 1]`, XZ range `[-0.5, 0.5]`
 - Auto-requires `MeshFilter`, `MeshRenderer`, `MeshCollider`
 - `RebuildMesh()` — 6 quads × 2 triangles = 12 tris; per-face vertices for flat normals; updates both `MeshFilter.sharedMesh` and `MeshCollider.sharedMesh`
-- UVs: per-face, scaled by `_uvTileScale` (default 0). At 0 the render mesh has no UVs, unless a Planar UV projection is set (then 0 acts as 1). A boolean result follows its subject Greybox's scale
+- UVs: per-face, scaled by `_uvTileScale` (default 0). At 0 the render mesh has no UVs, unless a Planar UV projection is set (then 0 acts as 1). A boolean result follows its subject Greybox's scale; cut faces made by an Operator that has UVs (a road, a ledge or a pipe) keep that Operator's UVs instead, and give the result UVs even at scale 0
 - Collider twin (Greybox, boolean result, compound): positions and one triangle list only — no normals, UVs or submeshes, vertices welded by position
 - **Auto Convex** (`GreyPrimitive.RebuildMesh`): each rebuild sets `MeshCollider.convex` from the shape. Convex is enabled only for a Greybox with at least 2 visible faces (`IsFaceVisible`; one face has only coplanar corners), Flip Faces off, no Boolean (not a Subject, not owned by a Boolean Result or compound), and corners forming a convex shape with volume. Hidden faces are allowed: the hull is cooked from the visible faces' corners, so it stays inside the box, behind every visible face (`Greybox.ConvexHullStaysInsideShape`: the corners of the other faces are on or behind every face, tested on both diagonals of the face, tolerance 1e-4 of the corner bounds diagonal; a non-planar face is accepted while its fourth corner is within 0.1 of that diagonal from the plane of the other three, and the hull then covers the fold along the face's diagonal; a collapsed face is allowed). Every other shape and type gets it disabled. During an edit drag it is disabled and decided by the drag-end rebuild. Switch: `EditoolsSettings.greyAutoConvex` (Grey Primitives > Auto Convex, default on), overridden per primitive by `_autoConvex` (Use Editools Setting / On / Off). Off never writes the flag. Trigger colliders are never changed. Nothing rebuilds on load, so an existing primitive gets the flag on its next rebuild
 - `GetWorldCorners()` — returns 8 corners transformed to world space (used by QuickTransform)
@@ -692,6 +700,23 @@ New pipes take `Default Shell Width` from Editools Settings > Greypipe (0 unless
 wall, inner wall, each end, each arc edge) has its own vertices, so the edges between them stay
 hard. One builder (`Greypipe.BuildSurfaces`) lists the surfaces as grids of quads and triangle
 fans for both the render mesh and the Boolean solid.
+
+**Greypipe UVs.** A pipe has the road's four controls, with the same meaning: `UV U Multiplier`,
+`UV V Multiplier` (both 1), `UV U Offset`, `UV V Offset` (both 0), applied to every surface
+(`Greypipe.Shape.WallUv` / `FlatFaceUv` / `ArcEdgeUv`). A Planar UV projection replaces them.
+- **Walls:** U spans 0-1 round the covered arc, with no inset at the ends (a closed tube wraps
+  without a jump); V repeats once per local unit of path length (`Ring.arcLen`, from the
+  segments' length tables, so it does not change with the density). The texture is not mirrored
+  on the side a wall is seen from: U runs against the side order on the outer wall and with it on
+  the inner wall.
+- **Closed pipe:** V is scaled to a whole number of repeats round the loop
+  (`GreySplineMath.UvLoopFit`, shared with the road), so the texture has no seam; with gaps the
+  stretch that crosses the first vertex runs on across it.
+- **Flat faces at a ring** (end discs, the end of the wall, the inner discs of caps): a flat
+  projection across the cross-section. U spans 0-1 across the outer wall's diameter, left to
+  right seen from outside; V is the height above the outer wall's lowest point, in local units.
+- **Arc edges:** U spans 0-1 from the path to the outer wall, V repeats by path length.
+- `Double Sided` copies the UVs to the inward copy.
 
 ### 12a. Grey Symmetry Plane (Runtime + Editor)
 
@@ -1015,11 +1040,15 @@ Inspector shows "Start on <source>" / "End on <source>" (or "Ledge of <source>")
 **Unlink** button that frees that vertex and keeps the road's shape. Deleting the source also
 frees the branch.
 
-**Gaps (Greyroad).** In Edit Mode, MMB-drag along a road's spline (not a ledge) marks the dragged
-stretch; on release the road's mesh is hidden there. The spline, its vertices and everything
-outside the gap stay exactly as they were: each stretch between gaps is built from the same rings
-the whole road would use, and both sides of a gap always get a full cap (whatever the Start /
-End cap toggles say; those still apply to the road's real ends). A gap is stored as a path
+**Gaps (Greyroad, Greypipe).** In Edit Mode, MMB-drag along a road's spline (not a ledge) or a
+pipe's spline marks the dragged stretch; on release the mesh is hidden there. The spline, its
+vertices and everything outside the gap stay exactly as they were: each stretch between gaps is
+built from the same rings the whole road or pipe would use. On a road both sides of a gap always
+get a full cap (whatever the Start / End cap toggles say; those still apply to the road's real
+ends). On a pipe each side of a gap is an open end of the pipe: with a Shell Width the wall is
+closed there by its flat end face, without one the tube is open, as at an end without a cap;
+Start Cap / End Cap apply to the pipe's real ends only. A pipe's gaps are per pipe: pipes that
+share a spline each have their own, and **Clone** copies them. A gap is stored as a path
 parameter range (`_gaps`, shifted with vertex inserts / deletes like ledge ranges); overlapping
 gaps merge. Gaps are drawn red over the path while the road is selected in Edit Mode, with a
 handle at the centre of each of the gap's two caps: LMB drag slides that end along the road
@@ -1027,7 +1056,9 @@ handle at the centre of each of the gap's two caps: LMB drag slides that end alo
 click removes the gap. Gap handles win over the spline's controls. An MMB click on the spline
 inside a gap also removes it. Ledges and branch links still follow the whole path,
 across gaps. A press without a drag outside a gap changes nothing. MMB on a vertex or handle keeps
-its delete / reset meaning.
+its delete / reset meaning. Both types share the gap code: the list rules are in `GreyPathGaps`,
+and the Scene view code (`GPEditGap.cs`) reads a road or a pipe only through `IGreyGapPath`
+(for a pipe the gap is drawn along the path and at the pipe's radius on each side of it).
 
 **Link (Greyroad).** Either end of a road can be anchored like a branch start, and both ends at
 once (a road between two roads, or a loop back onto one road). In Edit Mode, select a road's
@@ -1102,7 +1133,7 @@ pipe in the same place, with the source's settings, that shares the source's spl
 share a spline have the same vertices (position, handle, per-vertex girth multiplier), each in its
 own local space: a spline edit to any of them, with any tool, reaches the others, and each can be
 moved, rotated and scaled on its own. Everything else is per pipe: girth, shell, subdivisions,
-arc, caps, renderer settings, linked ends and Booleans, so one of them can be a Subject or an
+texture mapping, arc, caps, gaps, renderer settings, linked ends and Booleans, so one of them can be a Subject or an
 Operator while the others are not. A clone of a clone joins the same set. The Inspector shows
 "Shares spline with <pipe>" with **Unlink**, which takes that pipe out of the set with its
 current shape; deleting a pipe does the same for the rest. A duplicated or pasted clone joins the
@@ -1222,7 +1253,9 @@ also resolves its linked group. A consumed input is hidden recursively, includin
 a standalone compound displays its editable members, without a duplicate combined surface.
 
 Linked extrusion, splitting and linking an outside box/group add geometry to the existing
-input. Unlinking removes welds but retains Boolean membership. Connecting opposite inputs,
+input. When that input is a single box, the new group takes its place in its owner: as the
+Subject or Operator of a Boolean Result, as a part of a group, or as the Operator of the cuts of a
+primitive cut in place (`ReplaceInput`, `GreyPrimitive.ReplaceBooleanOperator`). Unlinking removes welds but retains Boolean membership. Connecting opposite inputs,
 sharing geometry between both sides, or creating a dependency cycle is rejected before any
 hierarchy change. Nested operations replace their input's membership entry; clearing one
 restores that entry without discarding outer operations. Released cutters leave the consuming
@@ -1274,7 +1307,12 @@ operators also consumed by other Booleans stay with those Booleans.
 
 Groups accept primitives and nested Boolean results. CSG uses exact source solids, including
 closed box faces even when their rendered seam is hidden, and retains nested subject cut
-materials. Edits rebuild dependent geometry from the inside out. Deletion and Undo refresh
+materials. The box parts of a group share their seam corners exactly in the bake
+(`GreyBooleanBake.WeldSeamCorners`: a corner within 2e-4 host units, plus 1e-5 of its coordinate
+magnitude, of a corner of an earlier part moves onto it) and split a shared face along the same
+diagonal (`UsesOtherDiagonal`), so the union drops both seam faces. Linked boxes hold a seam
+corner together in world space, each through its own transform; a seam left apart by that float
+error stays in the union as a thin wall, which a cut leaves standing. Edits rebuild dependent geometry from the inside out. Deletion and Undo refresh
 membership-dependent geometry without requiring selection; an empty input produces no mesh.
 Result meshes rebuild every source box face (Subject, Operator, or a Greybox part of a compound)
 as one grid in that face's own parameter space; surfaces without a source face get a planar
@@ -1329,7 +1367,12 @@ panel. Road with road, ledge with ledge and road with box all work, as do chains
   points go back onto the quads' CSG surface and take their normal and, on Subject faces, their UV
   from the quad's corners, so a cut road shades and textures like the uncut one. An uncut strip
   comes out as the road's own grid. Cut faces made by a road Operator are rebuilt the same way, with
-  the road's smooth normals (inverted) and the usual box-projected UVs and cut material. A strip that
+  the road's smooth normals (inverted), the road's own UVs and the cut material. A cut face takes
+  its Operator's UVs when the Operator's source patches carry them (`CsgSourcePatch.hasUv`: roads,
+  ledges and pipes); an Operator without them (a box, a mesh) leaves box-projected UVs. Vertices at
+  one position of one surface share only when their UVs agree
+  (`GreyBooleanBake.TryGetSharedVertex`), so the seam of a closed pipe's wall and the first ring of
+  a closed path keep both UVs. A strip that
   cannot be rebuilt (a collapsed quad, an outline failure) keeps its exact fragments and logs a
   warning. Source patches are copied into an outer result's table when results are chained.
 - **Live re-cut:** every `GreyPrimitive.RebuildMesh` raises `GreyPrimitive.Rebuilt`; while the Edit
@@ -1363,6 +1406,8 @@ Booleans while the Edit Mode hook is live.
 - **Strips:** each side of a wall is one strip of quads along the path (one quad per ring step),
   so a pipe has as many strips per wall as it has sides. The end of the wall is one strip around
   the pipe. An arc edge is a strip along the path.
+- **Gaps:** a pipe with gaps gives one solid per stretch between them, each closed at a gap like
+  the pipe's own open end, with cell ids of its own. A pipe hidden over its whole length has no solid.
 - **Cells:** the part of a pipe that takes part in the CSG is given in cells, one per ring step
   and side (`CsgSourcePatch.cell`). Each cell is a closed solid: its piece of the walls and of
   the pipe's flat faces, plus faces that only close it (`CsgSourceKind.CellFace` between two

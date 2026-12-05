@@ -440,8 +440,6 @@ public partial class Greyroad
         }
     }
 
-    static readonly List<Vector2> s_shiftedGaps = new List<Vector2>(8);
-
     /// <summary>
     /// Shifts this road's gaps, ledge ranges and branch anchors; <paramref name="segmentCount"/> and
     /// <paramref name="previousSegmentCount"/> are the spline's segment counts after and before the vertex change.
@@ -449,31 +447,13 @@ public partial class Greyroad
     void ShiftLinkedParams(Func<float, float> shift, int segmentCount, int previousSegmentCount)
     {
         bool closed = _closed;
-        if (closed)
-        {
-            // A gap's index can change: one that ran across the first vertex may not do so any more, and the other way round.
-            s_shiftedGaps.Clear();
-            s_shiftedGaps.AddRange(_gaps);
-            _gaps.Clear();
-            foreach (Vector2 gap in s_shiftedGaps)
-            {
-                ShiftLoopRange(shift, gap.x, gap.y, segmentCount, previousSegmentCount, out float start, out float end);
-                if (end - start >= MinGapSpan) InsertGap(start, end, segmentCount);
-            }
-        }
-        else
-            for (int i = _gaps.Count - 1; i >= 0; i--)
-            {
-                var gap = new Vector2(Mathf.Clamp(shift(_gaps[i].x), 0f, segmentCount), Mathf.Clamp(shift(_gaps[i].y), 0f, segmentCount));
-                if (gap.y - gap.x < MinGapSpan) _gaps.RemoveAt(i);
-                else _gaps[i] = gap;
-            }
+        GreyPathGaps.Shift(_gaps, shift, segmentCount, previousSegmentCount, closed);
         foreach (var ledge in _ledges)
         {
             if (ledge == null || ledge._ledgeSource != this) continue;
             if (closed)
             {
-                ShiftLoopRange(shift, ledge._ledgeStart, ledge._ledgeEnd, segmentCount, previousSegmentCount, out float start, out float end);
+                GreyPathGaps.ShiftLoopRange(shift, ledge._ledgeStart, ledge._ledgeEnd, segmentCount, previousSegmentCount, out float start, out float end);
                 ledge.SetLedgeRange(start, end, segmentCount, true);
             }
             else ledge.SetLedgeRange(shift(ledge._ledgeStart), shift(ledge._ledgeEnd), segmentCount, false);
@@ -484,21 +464,6 @@ public partial class Greyroad
             if (branch._branchSource == this) branch._branchParam = Mathf.Clamp(shift(branch._branchParam), 0f, segmentCount);
             if (branch._endBranchSource == this) branch._endBranchParam = Mathf.Clamp(shift(branch._endBranchParam), 0f, segmentCount);
         }
-    }
-
-    /// <summary>
-    /// A range on a closed road after a vertex change. The range's end can lie past the path's end (it then
-    /// runs across the first vertex). <paramref name="count"/> and <paramref name="previousCount"/> are the
-    /// segment counts after and before the change. A range one loop long stays one loop long.
-    /// </summary>
-    static void ShiftLoopRange(Func<float, float> shift, float start, float end, int count, int previousCount,
-        out float newStart, out float newEnd)
-    {
-        bool whole = end - start >= previousCount - k_LoopRangeTolerance;
-        newStart = shift(Mathf.Min(start, previousCount));
-        newEnd = shift(end > previousCount ? end - previousCount : end);
-        if (whole) newEnd = newStart + count;
-        else if (newEnd < newStart) newEnd += count;
     }
 
     static float ParamAfterInsert(float param, int segment, float t)

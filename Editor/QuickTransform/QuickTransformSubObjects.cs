@@ -22,9 +22,10 @@ static partial class QuickTransform
     static readonly Transform[] s_noTransforms = new Transform[0];
 
     /// <summary>
-    /// Bounding box of the sub-object selection's points. Before a press it is oriented like the object
-    /// box: on the owning primitive's axes for one primitive, on the tightest of the world axes and the
-    /// primitives' axes for several. From the press on it keeps that orientation and turns with a rotate.
+    /// Bounding box of the sub-object selection's points. With the tool handle rotation on Global it is
+    /// on the world axes. On Local it is oriented like the object box before a press: on the owning
+    /// primitive's axes for one primitive, on the tightest of the world axes and the primitives' axes
+    /// for several; from the press on it keeps that orientation and turns with a rotate.
     /// </summary>
     static void ComputeSubObjectBounds()
     {
@@ -34,22 +35,19 @@ static partial class QuickTransform
         // Legitimate filter: the primitives were deleted under the drag; the box keeps its last shape.
         if (s_cornerCloud.Count == 0) return;
 
-        if (phase == Phase.Idle) s_subObjectBoxRotation = FitSubObjectBoxRotation();
-        Quaternion rotation = phase == Phase.Idle
-            ? s_subObjectBoxRotation
-            : Quaternion.Normalize(s_subObjectDragRotation * s_subObjectBoxRotation);
+        Quaternion rotation;
+        if (worldAlignedBounds) rotation = Quaternion.identity;
+        else
+        {
+            if (phase == Phase.Idle) s_subObjectBoxRotation = FitSubObjectBoxRotation();
+            rotation = phase == Phase.Idle
+                ? s_subObjectBoxRotation
+                : Quaternion.Normalize(s_subObjectDragRotation * s_subObjectBoxRotation);
+        }
 
         ProjectCloud(rotation, s_cornerCloud, out Vector3 min, out Vector3 max);
-        Vector3 axR = rotation * Vector3.right;
-        Vector3 axU = rotation * Vector3.up;
-        Vector3 axF = rotation * Vector3.forward;
-        boundsAxes = new[] { axR, axU, axF };
-
-        Vector3 mid = (min + max) * 0.5f;
-        Vector3 ext = (max - min) * 0.5f;
-        boundsCenter  = axR * mid.x + axU * mid.y + axF * mid.z;
-        boundsExtents = new[] { ext.x, ext.y, ext.z };
-        for (int i = 0; i < 3; i++) s_subObjectExtents[i] = ext[i];
+        SetBoundsFromProjection(rotation, min, max);
+        for (int i = 0; i < 3; i++) s_subObjectExtents[i] = boundsExtents[i];
     }
 
     static Quaternion FitSubObjectBoxRotation()

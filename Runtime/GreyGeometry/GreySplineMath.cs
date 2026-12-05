@@ -45,6 +45,17 @@ internal static class GreySplineMath
         return 3f * s * s * (b - a) + 6f * s * t * (c - b) + 3f * t * t * (d - c);
     }
 
+    /// <summary>
+    /// Scale on a closed path's length that makes a texture coordinate which repeats
+    /// <paramref name="repeats"/> times round the path repeat a whole number of times instead, at least
+    /// once, so the texture has no seam. 1 when the coordinate does not change round the path.
+    /// </summary>
+    public static float UvLoopFit(float repeats)
+    {
+        repeats = Mathf.Abs(repeats);
+        return repeats > 1e-6f ? Mathf.Max(1f, Mathf.Round(repeats)) / repeats : 1f;
+    }
+
     public static void AdaptiveHandle(Vector3 before, Vector3 point, Vector3 after,
         out Vector3 direction, out float length)
     {

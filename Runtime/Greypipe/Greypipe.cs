@@ -5,7 +5,7 @@ using UnityEngine.Pool;
 using UnityEngine.Rendering;
 using UnityEngine.Serialization;
 
-public partial class Greypipe : GreyPrimitive
+public partial class Greypipe : GreyPrimitive, IGreyGapPath
 {
     // ─── Vertex data ────────────────────────────────────────────
 
@@ -49,6 +49,28 @@ public partial class Greypipe : GreyPrimitive
     [Tooltip("Multiplier for the number of sides around the pipe. At 1 a side is about as wide as a box " +
              "cell at the same density, in world units, and never fewer than a pipe of that girth needs to look round.")]
     float _girthSubdivMultiplier = 1f;
+
+    [SerializeField]
+    [Tooltip("Tiling multiplier for the U texture coordinate. U spans 0-1 round the covered arc of the " +
+             "pipe, whatever the girth. 1 = one texture repeat round the pipe. On an end face U spans " +
+             "0-1 across the pipe's diameter instead.")]
+    float _uvUMultiplier = 1f;
+
+    [SerializeField]
+    [Tooltip("Tiling multiplier for the V texture coordinate. V follows the spline and repeats once per " +
+             "local unit of pipe length, so longer pipes tile more. This multiplier scales that repeat " +
+             "density. On a closed pipe the repeats are rounded to a whole number, so the texture has no seam.")]
+    float _uvVMultiplier = 1f;
+
+    [SerializeField]
+    [Tooltip("Added to the U texture coordinate after the U multiplier: slides the texture round the " +
+             "pipe. 1 = one texture repeat.")]
+    float _uvUOffset;
+
+    [SerializeField]
+    [Tooltip("Added to the V texture coordinate after the V multiplier: slides the texture along the " +
+             "pipe. 1 = one texture repeat.")]
+    float _uvVOffset;
 
     // Below one degree the cross-section collapses to nothing to sweep.
     const float k_MinArcDegrees = 1f;
@@ -145,6 +167,16 @@ public partial class Greypipe : GreyPrimitive
              "space, and a spline edit to one is copied to the others. Every pipe of the set lists all the others.")]
     List<Greypipe> _sharedSplinePipes = new List<Greypipe>();
 
+    // ─── Gaps ───────────────────────────────────────────────────
+
+    [SerializeField]
+    [HideInInspector]
+    [Tooltip("Stretches of the pipe with no mesh, as path parameter ranges (x = start, y = end; segment " +
+             "index + fraction of that segment's length), sorted and not overlapping. Each side of a gap is " +
+             "an open end of the pipe: with a Shell Width the wall is closed there, and Start Cap / End Cap do " +
+             "not apply. The spline is unchanged. Set by MMB-dragging along the spline in Edit Mode.")]
+    List<Vector2> _gaps = new List<Vector2>();
+
     // ─── Public accessors ───────────────────────────────────────
 
     public List<SplineVertex> Vertices => _vertices;
@@ -165,6 +197,30 @@ public partial class Greypipe : GreyPrimitive
     {
         get => _girthSubdivMultiplier;
         set { _girthSubdivMultiplier = value; }
+    }
+
+    public float UvUMultiplier
+    {
+        get => _uvUMultiplier;
+        set { _uvUMultiplier = value; }
+    }
+
+    public float UvVMultiplier
+    {
+        get => _uvVMultiplier;
+        set { _uvVMultiplier = value; }
+    }
+
+    public float UvUOffset
+    {
+        get => _uvUOffset;
+        set { _uvUOffset = value; }
+    }
+
+    public float UvVOffset
+    {
+        get => _uvVOffset;
+        set { _uvVOffset = value; }
     }
 
     public float ArcStartDegrees
@@ -286,9 +342,11 @@ public partial class Greypipe : GreyPrimitive
             return;
         }
         Quaternion previousFrame = MainAxisFrameLocal;
+        int loop = SegmentCount;
         _vertices.Add(_vertices[0]);
         _closed = false;
         PreserveHandleDirections(previousFrame);
+        GreyPathGaps.SplitAtOpenedLoop(_gaps, loop);
     }
 
     /// <summary>Vertex at an index along the path; on a closed pipe the index after the last vertex is the first vertex.</summary>
@@ -358,22 +416,25 @@ public partial class Greypipe : GreyPrimitive
     {
         if (_vertices.Count < 2) return;
 
-        Shape shape = BuildShape(ComputeEffectiveDensity());
+        using var piecesScope = ListPool<Shape>.Get(out var pieces);
+        BuildPieces(ComputeEffectiveDensity(), pieces);
         using var vertsScope = ListPool<Vector3>.Get(out var verts);
         using var normalsScope = ListPool<Vector3>.Get(out var normals);
+        using var uvsScope = ListPool<Vector2>.Get(out var uvs);
         using var trisScope = ListPool<int>.Get(out var tris);
         using var gridsScope = ListPool<Grid>.Get(out var grids);
         using var fansScope = ListPool<Fan>.Get(out var fans);
-        BuildSurfaces(shape, false, verts, normals, grids, fans);
+        foreach (var piece in pieces) BuildSurfaces(piece, false, verts, normals, uvs, grids, fans);
         foreach (var grid in grids) AddGridTriangles(grid, tris);
         foreach (var fan in fans) AddFanTriangles(fan, tris);
         // A shell has a real inner wall, so only a pipe without one gets the inward copy.
-        if (_doubleSided && _shellWidth <= 0f) AddInwardCopy(verts, normals, tris);
+        if (_doubleSided && _shellWidth <= 0f) AddInwardCopy(verts, normals, uvs, tris);
 
         mesh.Clear();
         mesh.indexFormat = verts.Count > 65535 ? IndexFormat.UInt32 : IndexFormat.UInt16;
         mesh.SetVertices(verts);
         mesh.SetNormals(normals);
+        mesh.SetUVs(0, uvs);
         mesh.SetTriangles(tris, 0);
     }
 

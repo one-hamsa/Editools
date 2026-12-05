@@ -17,11 +17,16 @@ sealed partial class GreyBooleanBake
         var polys = new List<CsgPolygon>();
         // Fragments of curved inputs go by their source patches (see the curved pass below), not by box face.
         var curvedPolys = new List<CsgPolygon>();
+        // True when a cut face takes UVs from its Operator: the result then has UVs whatever the Subject's tile scale.
+        bool cutFaceUvs = false;
         foreach (var p in solid.polygons)
         {
             if (p.tag >= k_SourceBase)
             {
-                if (_sources[p.tag - k_SourceBase].role != k_HiddenSubjectFace) curvedPolys.Add(p);
+                var source = _sources[p.tag - k_SourceBase];
+                if (source.role == k_HiddenSubjectFace) continue;
+                curvedPolys.Add(p);
+                cutFaceUvs |= source.role != k_SubjectBodyTag && source.patch.hasUv;
                 continue;
             }
             if (p.tag == k_HiddenSubjectFace || (p.tag >= 0 && p.tag < 6 && activeFaces != null && !activeFaces[p.tag])) continue;
@@ -118,8 +123,9 @@ sealed partial class GreyBooleanBake
         if (verts.Count > 65535) mesh.indexFormat = IndexFormat.UInt32;
         mesh.SetVertices(verts);
         mesh.SetNormals(normals);
-        // A 0 UV tile scale on the subject Greybox means no UVs (a Planar UV projection still adds them).
-        if (uvScale != 0f) mesh.SetUVs(0, uvs);
+        // A 0 UV tile scale on the subject Greybox means no UVs (a Planar UV projection still adds them),
+        // unless a cut face carries its Operator's UVs; the projected faces then have UV (0, 0).
+        if (uvScale != 0f || cutFaceUvs) mesh.SetUVs(0, uvs);
         mesh.subMeshCount = slotTris.Length;
         for (int i = 0; i < slotTris.Length; i++)
             mesh.SetTriangles(slotTris[i], i);
@@ -149,8 +155,10 @@ sealed partial class GreyBooleanBake
 
     /// <summary>
     /// Emits one untouched triangle of a curved input (or a fragment of one) as a triangle fan. Each
-    /// vertex takes its normal, and on a Subject surface its UV, from the source triangle by position.
-    /// A cut surface is box-projected like every other cut. Vertices are shared within one surface of the input.
+    /// vertex takes its normal from the source triangle by position, and its UV too on a Subject surface
+    /// and on a cut surface whose Operator has UVs (<see cref="CsgSourcePatch.hasUv"/>). Any other cut
+    /// surface is box-projected like every other cut. Vertices are shared within one surface of the input
+    /// (see <see cref="TryGetSharedVertex"/>).
     /// </summary>
     static void EmitCurvedTriangle(CsgPolygon polygon, in Source source, float uvScale, Dictionary<(Vector3, int), int> sharedVertices,
         List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<int> tris)
@@ -160,8 +168,8 @@ sealed partial class GreyBooleanBake
         Vector3 edgeB = t.p1 - t.p0, edgeC = t.p2 - t.p0;
         // A cutter's faces end up inside-out on the result.
         bool insideOut = Vector3.Dot(Vector3.Cross(edgeB, edgeC), planeNormal) < 0f;
-        bool textured = source.role == k_SubjectBodyTag;
-        int shareKey = ShareKey(t.surface, textured, planeNormal, insideOut);
+        bool sourceUv = source.role == k_SubjectBodyTag || t.hasUv;
+        int shareKey = ShareKey(t.surface, sourceUv, planeNormal, insideOut);
 
         double bb = Dot(edgeB, edgeB), bc = Dot(edgeB, edgeC), cc = Dot(edgeC, edgeC);
         double denominator = bb * cc - bc * bc;
@@ -171,20 +179,22 @@ sealed partial class GreyBooleanBake
         for (int i = 0; i < count; i++)
         {
             Vector3 position = polygon.verts[i];
-            if (!sharedVertices.TryGetValue((position, shareKey), out int index))
+            // Barycentric weights of the position in the source triangle.
+            Vector3 offset = position - t.p0;
+            double ob = Dot(offset, edgeB), oc = Dot(offset, edgeC);
+            float weightB = (float)((cc * ob - bc * oc) / denominator);
+            float weightC = (float)((bb * oc - bc * ob) / denominator);
+            float weightA = 1f - weightB - weightC;
+            Vector2 uv = sourceUv ? weightA * t.uv0 + weightB * t.uv1 + weightC * t.uv2 : BoxProjectUv(position, planeNormal, uvScale);
+            int vertexKey = shareKey;
+            if (!TryGetSharedVertex(sharedVertices, uvs, position, uv, ref vertexKey, out int index))
             {
-                // Barycentric weights of the position in the source triangle.
-                Vector3 offset = position - t.p0;
-                double ob = Dot(offset, edgeB), oc = Dot(offset, edgeC);
-                float weightB = (float)((cc * ob - bc * oc) / denominator);
-                float weightC = (float)((bb * oc - bc * ob) / denominator);
-                float weightA = 1f - weightB - weightC;
                 Vector3 normal = (weightA * t.n0 + weightB * t.n1 + weightC * t.n2).normalized;
                 index = verts.Count;
                 verts.Add(position);
                 normals.Add(insideOut ? -normal : normal);
-                uvs.Add(textured ? weightA * t.uv0 + weightB * t.uv1 + weightC * t.uv2 : BoxProjectUv(position, planeNormal, uvScale));
-                sharedVertices.Add((position, shareKey), index);
+                uvs.Add(uv);
+                sharedVertices.Add((position, vertexKey), index);
             }
             indices[i] = index;
         }
@@ -198,11 +208,34 @@ sealed partial class GreyBooleanBake
 
     // Vertices are shared within one surface of an input, between fragments that face the same way and,
     // when box-projected, project along the same axis.
-    static int ShareKey(int surface, bool textured, Vector3 facing, bool insideOut)
+    static int ShareKey(int surface, bool sourceUv, Vector3 facing, bool insideOut)
     {
         float ax = Mathf.Abs(facing.x), ay = Mathf.Abs(facing.y), az = Mathf.Abs(facing.z);
-        int projection = textured ? 3 : ax >= ay && ax >= az ? 0 : ay >= az ? 1 : 2;
+        int projection = sourceUv ? 3 : ax >= ay && ax >= az ? 0 : ay >= az ? 1 : 2;
         return ((surface * 4 + projection) << 1) | (insideOut ? 1 : 0);
+    }
+
+    // Added to a share key for each further vertex at one position of one surface; every share key is below it.
+    const int k_ShareKeyUvStep = 1 << 28;
+    // Two vertices at one position of one surface share when their UVs are this close (squared distance).
+    const float k_SharedUvToleranceSqr = 1e-6f;
+
+    /// <summary>
+    /// Finds the vertex already emitted at a position under a share key, with this UV. One position of one
+    /// surface can have two UVs (the seam of a closed pipe's wall, the first and last ring of a closed
+    /// path); those vertices stay apart. Without a match <paramref name="shareKey"/> is the key to add the
+    /// new vertex under.
+    /// </summary>
+    static bool TryGetSharedVertex(Dictionary<(Vector3, int), int> sharedVertices, List<Vector2> uvs, Vector3 position,
+        Vector2 uv, ref int shareKey, out int index)
+    {
+        while (sharedVertices.TryGetValue((position, shareKey), out index))
+        {
+            // Written so that a UV that is not a number shares too, instead of adding a key on every call.
+            if (!((uvs[index] - uv).sqrMagnitude > k_SharedUvToleranceSqr)) return true;
+            shareKey += k_ShareKeyUvStep;
+        }
+        return false;
     }
 
     /// <summary>
@@ -294,11 +327,12 @@ sealed partial class GreyBooleanBake
     /// every joint of the strip (the surface bends there), the cells an uncut quad is rendered with between
     /// them, and lines through the cut corners. A Subject surface keeps the input's own cells; a cut
     /// surface is divided at the cell size the density gives, like every other face of the result. Each grid
-    /// point goes back onto the CSG surface of its quad and takes its normal, and on a Subject surface its
-    /// UV, from that quad's corners.
+    /// point goes back onto the CSG surface of its quad and takes its normal from that quad's corners, and
+    /// its UV too on a Subject surface and on a cut surface whose Operator has UVs
+    /// (<see cref="CsgSourcePatch.hasUv"/>); any other cut surface is box-projected.
     /// </summary>
     bool TryMeshStrip(List<CsgPolygon> fragments, FaceFrame[] frames, CsgSourcePatch[] patches, bool[] present,
-        bool textured, Matrix4x4 localToWorld, float density, float uvScale, Dictionary<(Vector3, int), int> sharedVertices,
+        bool subjectSurface, Matrix4x4 localToWorld, float density, float uvScale, Dictionary<(Vector3, int), int> sharedVertices,
         List<Vector3> verts, List<Vector3> normals, List<Vector2> uvs, List<int> tris, out string error)
     {
         int reference = Array.IndexOf(present, true);
@@ -325,9 +359,9 @@ sealed partial class GreyBooleanBake
             outlines.Add(points);
         }
 
-        int cellsAlong = textured ? Mathf.Max(1, patches[reference].cellsA)
+        int cellsAlong = subjectSurface ? Mathf.Max(1, patches[reference].cellsA)
             : Segments(frames[reference].WorldLengthA(localToWorld), density);
-        int cellsAcross = textured ? Mathf.Max(1, patches[reference].cellsB)
+        int cellsAcross = subjectSurface ? Mathf.Max(1, patches[reference].cellsB)
             : Segments(frames[reference].WorldLengthB(localToWorld), density);
         double targetAlong = density > 0f ? lengthAlong / unit / cellsAlong : 0d;
         double targetAcross = density > 0f ? lengthAcross / unit / cellsAcross : 0d;
@@ -363,16 +397,18 @@ sealed partial class GreyBooleanBake
                 position = frame.OnCsgSurface(new Vector2(a * frame.lengthA, b * frame.lengthB));
 
             Vector3 faceNormal = flip ? -frame.Normal : frame.Normal;
-            int shareKey = ShareKey(patch.surface, textured, faceNormal, insideOut);
-            if (!sharedVertices.TryGetValue((position, shareKey), out int vertex))
+            bool sourceUv = subjectSurface || patch.hasUv;
+            int shareKey = ShareKey(patch.surface, sourceUv, faceNormal, insideOut);
+            float w0 = (1f - a) * (1f - b), w1 = a * (1f - b), w2 = a * b, w3 = (1f - a) * b;
+            Vector2 uv = sourceUv ? w0 * patch.uv0 + w1 * patch.uv1 + w2 * patch.uv2 + w3 * patch.uv3
+                : BoxProjectUv(position, faceNormal, uvScale);
+            if (!TryGetSharedVertex(sharedVertices, uvs, position, uv, ref shareKey, out int vertex))
             {
-                float w0 = (1f - a) * (1f - b), w1 = a * (1f - b), w2 = a * b, w3 = (1f - a) * b;
                 Vector3 normal = (w0 * patch.n0 + w1 * patch.n1 + w2 * patch.n2 + w3 * patch.n3).normalized;
                 vertex = verts.Count;
                 verts.Add(position);
                 normals.Add(insideOut ? -normal : normal);
-                uvs.Add(textured ? w0 * patch.uv0 + w1 * patch.uv1 + w2 * patch.uv2 + w3 * patch.uv3
-                    : BoxProjectUv(position, faceNormal, uvScale));
+                uvs.Add(uv);
                 sharedVertices.Add((position, shareKey), vertex);
             }
             vertexIndex[i] = vertex;

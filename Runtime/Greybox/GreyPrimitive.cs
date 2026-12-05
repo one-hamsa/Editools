@@ -193,6 +193,17 @@ public abstract partial class GreyPrimitive : MonoBehaviour
         InvalidateBooleanBake();
     }
 
+    /// <summary>
+    /// Makes <paramref name="replacement"/> the Operator of every cut that uses <paramref name="previous"/>.
+    /// The caller rebuilds the mesh.
+    /// </summary>
+    public void ReplaceBooleanOperator(GreyPrimitive previous, GreyPrimitive replacement)
+    {
+        foreach (var cut in _booleanCuts)
+            if (cut.Operator == previous) cut.Operator = replacement;
+        InvalidateBooleanBake();
+    }
+
     /// <summary>Removes the cut at <paramref name="index"/>. The caller rebuilds the mesh.</summary>
     public void RemoveBooleanCutAt(int index)
     {

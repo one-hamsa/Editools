@@ -6,6 +6,31 @@ using UnityEngine.Rendering;
 
 public partial class Greypipe
 {
+    // ─── Gaps API ───────────────────────────────────────────────
+    // What each member does: IGreyGapPath. The gap list logic: GreyPathGaps.
+
+    bool HasGaps => _gaps != null && _gaps.Count > 0;
+
+    public int GapCount => _gaps.Count;
+
+    public Vector2 GetGap(int index) => _gaps[index];
+
+    public void AddGap(float from, float to) => GreyPathGaps.Add(_gaps, from, to, SegmentCount, IsClosed);
+
+    public int GapIndexAt(float param) => GreyPathGaps.IndexAt(_gaps, param, SegmentCount, IsClosed);
+
+    public void RemoveGap(int index) => _gaps.RemoveAt(index);
+
+    public int SetGapEnd(int index, bool atEnd, float param)
+        => GreyPathGaps.SetEnd(_gaps, index, atEnd, param, SegmentCount, IsClosed);
+
+    /// <summary>Gives this pipe the gaps of <paramref name="source"/>. Rebuild afterwards.</summary>
+    public void CopyGapsFrom(Greypipe source)
+    {
+        _gaps.Clear();
+        _gaps.AddRange(source._gaps);
+    }
+
     // ─── Branch anchor API ──────────────────────────────────────
     // atEnd: false = the first vertex, true = the last vertex.
 
@@ -187,6 +212,8 @@ public partial class Greypipe
 
     void CopyVerticesFrom(Greypipe source)
     {
+        bool wasClosed = IsClosed;
+        int loop = SegmentCount;
         _vertices.Clear();
         _vertices.AddRange(source._vertices);
         _closed = source._closed;
@@ -196,6 +223,7 @@ public partial class Greypipe
             UnlinkAnchor(false);
             UnlinkAnchor(true);
         }
+        else if (wasClosed) GreyPathGaps.SplitAtOpenedLoop(_gaps, loop);
     }
 
     bool HasSameVertices(Greypipe other)

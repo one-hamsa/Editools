@@ -105,29 +105,20 @@ public partial class Greyroad
         }
         float max = SegmentCount;
         float fromArc = whole[0].arcLen, length = whole[whole.Length - 1].arcLen - fromArc;
-        // On a closed road the first vertex is an end of a stretch only where a gap lies on it.
-        bool closed = IsClosed;
-        // A gap across a closed road's first vertex is the last one stored and ends past the path's end: the first stretch starts where it ends.
-        float pieceStart = closed && _gaps[_gaps.Count - 1].y > max ? _gaps[_gaps.Count - 1].y - max : 0f;
-        bool gapAtStart = closed && (pieceStart > 0f || _gaps[0].x < MinGapSpan), gapAtEnd = closed && _gaps[_gaps.Count - 1].y > max - MinGapSpan;
+        var stretches = new List<GreyPathGaps.Stretch>(_gaps.Count + 1);
+        bool joinsAtFirstVertex = GreyPathGaps.CollectStretches(_gaps, SegmentCount, IsClosed, stretches);
         bool hasFirst = false, hasLast = false;
-        for (int i = 0; i <= _gaps.Count; i++)
+        foreach (var stretch in stretches)
         {
-            float pieceEnd = i < _gaps.Count ? _gaps[i].x : max;
-            if (pieceEnd - pieceStart >= MinGapSpan)
-            {
-                RingFrame[] frames = BuildFrames(density, pieceStart, pieceEnd, draft, ringSpacing);
-                if (frames.Length >= 2)
-                {
-                    ApplyCornerOffsets(frames, fromArc, length);
-                    pieces.Add(new Piece { frames = frames, startsAtGap = pieceStart > 0f || gapAtEnd, endsAtGap = pieceEnd < max || gapAtStart });
-                    hasFirst |= pieceStart <= 0f;
-                    hasLast |= pieceEnd >= max;
-                }
-            }
-            if (i < _gaps.Count) pieceStart = _gaps[i].y;
+            RingFrame[] frames = BuildFrames(density, stretch.start, stretch.end, draft, ringSpacing);
+            // Legitimate filter: a stretch too short for a ring step has no mesh.
+            if (frames.Length < 2) continue;
+            ApplyCornerOffsets(frames, fromArc, length);
+            pieces.Add(new Piece { frames = frames, startsAtGap = stretch.startsAtGap, endsAtGap = stretch.endsAtGap });
+            hasFirst |= stretch.start <= 0f;
+            hasLast |= stretch.end >= max;
         }
-        if (closed && !gapAtStart && !gapAtEnd && hasFirst && hasLast && pieces.Count >= 2) JoinPiecesAtLoopSeam(pieces, length);
+        if (joinsAtFirstVertex && hasFirst && hasLast && pieces.Count >= 2) JoinPiecesAtLoopSeam(pieces, length);
     }
 
     /// <summary>
@@ -184,10 +175,7 @@ public partial class Greyroad
         // Legitimate filter: a degenerate path has no rings to offset.
         if (last < 1) return frames;
         if (IsClosedPath)
-        {
-            float repeats = Mathf.Abs((frames[last].arcLen - frames[0].arcLen) * (IsLedge ? 1f : _uvPathLengthScale) * _uvVMultiplier);
-            if (repeats > 1e-6f) _uvLoopFit = Mathf.Max(1f, Mathf.Round(repeats)) / repeats;
-        }
+            _uvLoopFit = GreySplineMath.UvLoopFit((frames[last].arcLen - frames[0].arcLen) * (IsLedge ? 1f : _uvPathLengthScale) * _uvVMultiplier);
         ApplyCornerOffsets(frames, frames[0].arcLen, frames[last].arcLen - frames[0].arcLen);
         return frames;
     }
@@ -502,6 +490,24 @@ public partial class Greyroad
                 rightBottom    = transform.TransformPoint(f.position + halfRight + drop + f.rightBottomOffset),
                 leftTop        = transform.TransformPoint(f.position - halfRight + f.leftTopOffset),
                 rightTop       = transform.TransformPoint(f.position + halfRight + f.rightTopOffset),
+            });
+        }
+    }
+
+    public void GetGapPathWorld(List<GreyPathGaps.PathPoint> result)
+    {
+        result.Clear();
+        RingFrame[] frames = BuildMeshFrames(ComputeEffectiveDensity());
+        foreach (var f in frames)
+        {
+            RingCorners(f, out Vector3 leftBottom, out Vector3 rightBottom, out Vector3 leftTop, out Vector3 rightTop);
+            result.Add(new GreyPathGaps.PathPoint
+            {
+                param      = f.param,
+                position   = transform.TransformPoint(f.position),
+                halfAcross = transform.TransformVector(f.right * (_baseWidth * f.halfWidth)),
+                center     = transform.TransformPoint((leftBottom + rightBottom + leftTop + rightTop) * 0.25f),
+                tangent    = transform.TransformDirection(f.tangent),
             });
         }
     }

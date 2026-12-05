@@ -560,7 +560,10 @@ static class GreyBooleanOrchestrator
     static void ReplaceInput(GreyPrimitive owner, GreyPrimitive previous, GreyPrimitive replacement)
     {
         Undo.RegisterCompleteObjectUndo(owner, k_Label);
-        if (owner is GreyBooleanResult result)
+        // The Operator of a primitive cut in place.
+        if (owner.HasBooleanOperator(previous))
+            owner.ReplaceBooleanOperator(previous, replacement);
+        else if (owner is GreyBooleanResult result)
         {
             if (result.Subject == previous)
             {

@@ -71,7 +71,7 @@ public class GreyPrimitiveEditor : Editor
     static readonly GUIContent s_clonePipeLabel = new GUIContent(
         "Clone",
         "Create a second pipe in the same place that shares this pipe's spline: a spline edit to either pipe " +
-        "changes both. Each pipe keeps its own Transform, girth, shell, subdivisions, caps, material and Boolean.");
+        "changes both. Each pipe keeps its own Transform, girth, shell, subdivisions, caps, gaps, material and Boolean.");
 
     static readonly GUIContent s_unsharePipeLabel = new GUIContent(
         "Unlink",

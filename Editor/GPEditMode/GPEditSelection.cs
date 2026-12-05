@@ -64,8 +64,8 @@ static partial class GPEdit
         }
         else if (s_gapActive)
         {
-            active = s_gapRoad;
-            HandleRoadGapDrag(e, sv);
+            active = s_gapTarget;
+            HandleGapDrag(e, sv);
         }
         // Quick Transform's controls come first: while it takes the cursor, nothing here hovers or starts.
         // An Edit Mode drag already under way (above) runs on. Every target is drawn below, without hover.
@@ -117,7 +117,11 @@ static partial class GPEdit
                     {
                         road.GetPathFramesWorld(s_ldSourceFrames);
                         DrawRoadEdgeHints(s_ldSourceFrames);
-                        DrawRoadGaps(road, s_ldSourceFrames);
+                    }
+                    if (primitive is IGreyGapPath gapPath && gapPath.GapCount > 0)
+                    {
+                        gapPath.GetGapPathWorld(s_gapPath);
+                        DrawGaps(gapPath, s_gapPath);
                     }
                 }
             }
@@ -147,10 +151,10 @@ static partial class GPEdit
             return float.MaxValue;
         }
         if (primitive is Greyroad ledge && ledge.IsLedge) return LedgeHoverScore(ledge, mouse);
-        if (primitive is Greyroad gapRoad && gapRoad.GapCount > 0)
+        if (primitive is IGreyGapPath gapPath && gapPath.GapCount > 0)
         {
-            gapRoad.GetPathFramesWorld(s_gapFrames);
-            if (HitGapHandle(gapRoad, s_gapFrames, mouse, out _, out float gapDistance) >= 0) return gapDistance;
+            gapPath.GetGapPathWorld(s_gapPath);
+            if (HitGapHandle(gapPath, s_gapPath, mouse, out _, out float gapDistance) >= 0) return gapDistance;
         }
         var spline = ProbeSpline(primitive);
         if (spline == null) return float.MaxValue;

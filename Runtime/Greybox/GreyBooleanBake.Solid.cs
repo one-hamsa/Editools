@@ -637,9 +637,47 @@ sealed partial class GreyBooleanBake
     {
         var parts = compound.SolidParts;
         var frames = new Vector3[parts.Count][];
+        using var weldedScope = ListPool<Vector3[]>.Get(out var welded);
         for (int i = 0; i < frames.Length && i * 6 < k_PartFaceRange; i++)
-            if (HasForm(parts[i], GreyPrimitive.SolidForm.Box)) frames[i] = BoxCornersInHost(parts[i]);
+            if (HasForm(parts[i], GreyPrimitive.SolidForm.Box))
+            {
+                frames[i] = BoxCornersInHost(parts[i]);
+                // The same corners AddCompoundPolygons welds.
+                if (!parts[i].IsBooleanSolid) WeldSeamCorners(frames[i], welded);
+            }
         return frames;
+    }
+
+    // Corners of two box parts of a compound closer than this are one seam corner. In host units, plus a
+    // share of the corner's coordinate magnitude; several times the tolerance CsgPlane classifies a vertex with.
+    const float k_SeamWeldDistance = 2e-4f;
+    const float k_SeamWeldRelativeDistance = 1e-5f;
+
+    /// <summary>
+    /// Moves each of <paramref name="corners"/> onto the nearest corner of the box parts before it
+    /// (<paramref name="welded"/>) when one lies within the weld distance, then adds the array to
+    /// <paramref name="welded"/>. Linked boxes hold a seam corner together in world space, each through its
+    /// own transform, so its two copies differ by float error in the host's space; past the CSG tolerance
+    /// the union keeps both seam faces, a thin wall inside the solid.
+    /// </summary>
+    static void WeldSeamCorners(Vector3[] corners, List<Vector3[]> welded)
+    {
+        for (int i = 0; i < corners.Length; i++)
+        {
+            Vector3 corner = corners[i];
+            float reach = k_SeamWeldDistance + k_SeamWeldRelativeDistance
+                * Mathf.Max(Mathf.Abs(corner.x), Mathf.Max(Mathf.Abs(corner.y), Mathf.Abs(corner.z)));
+            float nearest = reach * reach;
+            foreach (var other in welded)
+                foreach (Vector3 candidate in other)
+                {
+                    float distance = (candidate - corner).sqrMagnitude;
+                    if (distance > nearest) continue;
+                    nearest = distance;
+                    corners[i] = candidate;
+                }
+        }
+        welded.Add(corners);
     }
 
     void AddBoxPolygons(List<CsgPolygon> dst, Vector3[] corners, int faceTagBase, bool uniformTag = false,
@@ -738,7 +776,8 @@ sealed partial class GreyBooleanBake
     /// Unions a compound's parts. With <paramref name="partFrames"/> (the compound is a direct input of
     /// the host), each Greybox part keeps per-face tags and its corners are stored at its part index so
     /// the mesh pass can rebuild its faces in their own frames; nested compounds and non-box parts use
-    /// the body <paramref name="tag"/>. A compound with a curved part (a pipe or a road) is joined cell by
+    /// the body <paramref name="tag"/>. Box parts share their seam corners exactly (<see cref="WeldSeamCorners"/>),
+    /// so the union drops the seam faces. A compound with a curved part (a pipe or a road) is joined cell by
     /// cell (<see cref="CsgCellSubtraction.Union"/>): one BSP over a bent part splits every wall polygon by
     /// the planes of the others. Its cells, each with the surface the join keeps, then go to
     /// <paramref name="cells"/> when given, so the compound can be cut by or from cell by cell too.
@@ -755,6 +794,7 @@ sealed partial class GreyBooleanBake
         var solid = new CsgSolid(new List<CsgPolygon>());
         var partCells = inCells ? new List<List<CsgCell>>(parts.Count) : null;
         int partFaceBase = tag == k_SubjectBodyTag ? k_SubjectPartFaceBase : k_OperatorPartFaceBase;
+        using var weldedScope = ListPool<Vector3[]>.Get(out var welded);
         for (int i = 0; i < parts.Count; i++)
         {
             var part = parts[i];
@@ -771,6 +811,7 @@ sealed partial class GreyBooleanBake
             {
                 part.GetBoxSolid(out Vector3[] partCorners, out bool[] partVisibleFaces, out _);
                 var corners = ToLocal(part.transform, partCorners);
+                WeldSeamCorners(corners, welded);
                 bool[] visibility = tag == k_SubjectBodyTag ? partVisibleFaces : null;
                 // A box part of a direct input keeps per-face tags and its frame, while the tag range lasts.
                 if (partFrames != null && i * 6 < k_PartFaceRange)

@@ -183,6 +183,8 @@ public partial class Greyroad
             p0 = verts[i0], p1 = verts[i1], p2 = verts[i2], p3 = verts[i3],
             n0 = normals[i0], n1 = normals[i1], n2 = normals[i2], n3 = normals[i3],
             uv0 = uvs[i0], uv1 = uvs[i1], uv2 = uvs[i2], uv3 = uvs[i3],
+            // An internal cap is not a surface of the road.
+            hasUv = kind != CsgSourceKind.InternalCap,
             quad = true,
             strip = strip,
             stripIndex = stripIndex,
@@ -204,6 +206,7 @@ public partial class Greyroad
                 p0 = verts[a], p1 = verts[b], p2 = verts[c], p3 = verts[c],
                 n0 = normals[a], n1 = normals[b], n2 = normals[c], n3 = normals[c],
                 uv0 = uvs[a], uv1 = uvs[b], uv2 = uvs[c], uv3 = uvs[c],
+                hasUv = kind != CsgSourceKind.InternalCap,
                 surface = face,
                 kind = kind,
             });

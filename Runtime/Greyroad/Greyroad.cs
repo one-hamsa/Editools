@@ -20,7 +20,7 @@ using UnityEngine;
 /// The cross-section's corners can be offset from the box shape at both ends (see Corner offsets);
 /// Edit Mode sets them by dragging a ledge's edges.
 /// </summary>
-public partial class Greyroad : GreyPrimitive
+public partial class Greyroad : GreyPrimitive, IGreyGapPath
 {
     // ─── Face index constants ───────────────────────────────────
 
@@ -403,7 +403,7 @@ public partial class Greyroad : GreyPrimitive
         : IsClosed;
 
     // A range this close to both ends of a closed source's path covers the whole loop.
-    const float k_LoopRangeTolerance = 1e-4f;
+    const float k_LoopRangeTolerance = GreyPathGaps.LoopRangeTolerance;
 
     /// <summary>True when the road's two ends can be merged into a loop.</summary>
     public bool CanCloseLoop => !_closed && !IsLedge && _vertices.Count > MinClosedVertices;

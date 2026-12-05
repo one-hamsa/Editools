@@ -137,11 +137,29 @@ static partial class GPEdit
     /// </summary>
     static float NearestOnLine(List<Greyroad.PathFrame> frames, Vector2 mouse, out float param, out Vector3 point, out int frame)
     {
-        float best = float.MaxValue;
+        float best = NearestOnPolyline(frames.Count, mouse, out int segment, out float t, out point);
         param = 0f;
-        point = default;
         frame = 0;
-        for (int i = 0; i < frames.Count - 1; i++)
+        // Legitimate filter: no part of the line is in front of the camera.
+        if (best == float.MaxValue) return best;
+        param = Mathf.Lerp(frames[segment].param, frames[segment + 1].param, t);
+        frame = t < 0.5f ? segment : segment + 1;
+        return best;
+    }
+
+    /// <summary>
+    /// Screen distance from the cursor to the polyline of the first <paramref name="count"/> points of
+    /// s_ldLine, with the nearest spot as a segment (the index of its first point), the fraction along the
+    /// part of it in front of the camera, and the world point. float.MaxValue when no segment is in front
+    /// of the camera.
+    /// </summary>
+    static float NearestOnPolyline(int count, Vector2 mouse, out int segment, out float fraction, out Vector3 point)
+    {
+        float best = float.MaxValue;
+        segment = 0;
+        fraction = 0f;
+        point = default;
+        for (int i = 0; i < count - 1; i++)
         {
             Vector3 a = s_ldLine[i], b = s_ldLine[i + 1];
             if (!GPEditShared.ClipSegmentToCameraFront(ref a, ref b)) continue;
@@ -153,8 +171,8 @@ static partial class GPEdit
             if (distance >= best) continue;
             best = distance;
             point = Vector3.Lerp(a, b, t);
-            param = Mathf.Lerp(frames[i].param, frames[i + 1].param, t);
-            frame = t < 0.5f ? i : i + 1;
+            segment = i;
+            fraction = t;
         }
         return best;
     }
@@ -178,6 +196,33 @@ static partial class GPEdit
 
     static Vector3 SectionCenter(in Greyroad.PathFrame frame)
         => (frame.leftBottom + frame.rightBottom + frame.leftTop + frame.rightTop) * 0.25f;
+
+    /// <summary>
+    /// The ledge's cross-section at half its length, blended from the two frames next to that place, so it
+    /// lies on the mesh between them. A short ledge has no frame of its own there. Expects at least two frames.
+    /// </summary>
+    static Greyroad.PathFrame LedgeMidFrame(List<Greyroad.PathFrame> frames)
+    {
+        int next = 1;
+        while (next < frames.Count - 1 && frames[next].lengthFraction < 0.5f) next++;
+        var a = frames[next - 1];
+        var b = frames[next];
+        float span = b.lengthFraction - a.lengthFraction;
+        float t = span > 1e-6f ? Mathf.Clamp01((0.5f - a.lengthFraction) / span) : 0.5f;
+        return new Greyroad.PathFrame
+        {
+            position       = Vector3.Lerp(a.position, b.position, t),
+            tangent        = Vector3.Slerp(a.tangent, b.tangent, t).normalized,
+            halfRight      = Vector3.Lerp(a.halfRight, b.halfRight, t),
+            drop           = Vector3.Lerp(a.drop, b.drop, t),
+            param          = Mathf.Lerp(a.param, b.param, t),
+            lengthFraction = Mathf.Lerp(a.lengthFraction, b.lengthFraction, t),
+            leftBottom     = Vector3.Lerp(a.leftBottom, b.leftBottom, t),
+            rightBottom    = Vector3.Lerp(a.rightBottom, b.rightBottom, t),
+            leftTop        = Vector3.Lerp(a.leftTop, b.leftTop, t),
+            rightTop       = Vector3.Lerp(a.rightTop, b.rightTop, t),
+        };
+    }
 
     /// <summary>World position of a ledge corner. Corner bits: 1 = right side, 2 = top, 4 = end.</summary>
     static Vector3 LedgeCorner(List<Greyroad.PathFrame> frames, int corner)
@@ -301,7 +346,7 @@ static partial class GPEdit
     {
         var first = frames[0];
         var last = frames[frames.Count - 1];
-        var mid = frames[frames.Count / 2];
+        var mid = LedgeMidFrame(frames);
         switch (face)
         {
             case Greyroad.FaceTop:
@@ -624,7 +669,7 @@ static partial class GPEdit
     /// </summary>
     static void CaptureLedgeTilt(Greyroad ledge, Vector2 mouse)
     {
-        var mid = s_ldFrames[s_ldFrames.Count / 2];
+        var mid = LedgeMidFrame(s_ldFrames);
         s_ldTiltPivotTop = s_ldFace == Greyroad.FaceBottom;
         Vector3 pressed = s_ldTiltPivotTop ? mid.position + mid.drop : mid.position;
         s_ldHinge = s_ldTiltPivotTop ? mid.position : mid.position + mid.drop;
@@ -1315,7 +1360,7 @@ static partial class GPEdit
                 && (dragged ? s_ldTilting : Event.current.control);
             if (tilt)
             {
-                Vector3 outward = frames[frames.Count / 2].halfRight.normalized * ledge.LedgeSide;
+                Vector3 outward = LedgeMidFrame(frames).halfRight.normalized * ledge.LedgeSide;
                 DrawCoordinates(handle, outward, -outward, -1);
             }
             else DrawCoordinates(handle, normal, Vector3.zero, -1);

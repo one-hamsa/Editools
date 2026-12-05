@@ -24,6 +24,8 @@ struct CsgSourcePatch
     public Vector3 p0, p1, p2, p3;
     public Vector3 n0, n1, n2, n3;
     public Vector2 uv0, uv1, uv2, uv3;
+    // uv0..uv3 are UVs of the input's own surface. A cut face made by an Operator takes them only when set.
+    public bool hasUv;
     public bool quad;
     // Triangle: one of the triangles of a flat face (all those with its surface id), which is rebuilt as
     // one planar surface when the cut reaches it.

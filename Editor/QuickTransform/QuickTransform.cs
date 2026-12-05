@@ -13,6 +13,9 @@ using UnityEngine;
 ///
 /// While any mode key is held, a wireframe bounding box wraps the selection
 /// (including all child MeshRenderers and SkinnedMeshRenderers).
+/// The box follows the tool handle rotation toggle (Local / Global): in Local it is fitted to
+/// the objects' own axes, in Global it is the smallest box on the world axes, and the face and
+/// edge axes the controls work on are then the world axes.
 /// Hover state and mouse button determine behavior:
 ///
 /// W = Move
@@ -170,15 +173,18 @@ static partial class QuickTransform
 
     // ─── Shared Bounding Box ────────────────────────────────────
     //
-    // OBB for single object (axes = object's right/up/forward).
-    // OBB for multi-select (axes = whichever target rotation, or world,
-    // yields the smallest box around the selection).
+    // Tool handle rotation Local:
+    //   OBB for single object (axes = object's right/up/forward).
+    //   OBB for multi-select (axes = whichever target rotation, or world,
+    //   yields the smallest box around the selection).
+    // Tool handle rotation Global: box on the world axes.
     // Face index: axisIdx = face/2, sign = (face%2==0) ? +1 : -1
     //   0:+axes[0]  1:-axes[0]  2:+axes[1]  3:-axes[1]  4:+axes[2]  5:-axes[2]
 
     static Vector3   boundsCenter;
     static Vector3[] boundsAxes;        // [3] world-space axes
     static float[]   boundsExtents;     // [3] half-extents
+    static bool      worldAlignedBounds; // tool handle rotation was Global when the preview or operation began
 
     // Hover result — updated in Idle, locked on click
     static HoverKind hoveredKind, lockedKind;
@@ -337,9 +343,12 @@ static partial class QuickTransform
 
         Mode heldMode = GetHeldMode();
 
-        // Decided while idle; an operation keeps the targets it started with.
+        // Decided while idle; an operation keeps the targets and the box alignment it started with.
         if (phase == Phase.Idle)
+        {
             s_subObjects = heldMode != Mode.None && GPEdit.HasSubSelectionPoints();
+            worldAlignedBounds = Tools.pivotRotation == PivotRotation.Global;
+        }
 
         // Hide Unity's built-in gizmo when QuickTransform is active
         Tools.hidden = heldMode != Mode.None || phase != Phase.Idle;
@@ -1028,7 +1037,9 @@ static partial class QuickTransform
             if (bounded.Length == 0)
                 bounded = targets;
 
-            if (bounded.Length == 1)
+            if (worldAlignedBounds)
+                ComputeWorldAlignedBounds(bounded);
+            else if (bounded.Length == 1)
                 ComputeOBB(bounded[0]);
             else
                 ComputeMultiOBB(bounded);
@@ -1157,30 +1168,7 @@ static partial class QuickTransform
     /// </summary>
     static void ComputeMultiOBB(Transform[] targets)
     {
-        // World-space corner cloud of every renderer's local bounds
-        // (bare transform positions for renderer-less targets)
-        s_cornerCloud.Clear();
-        foreach (var t in targets)
-        {
-            bool any = false;
-
-            foreach (var mf in t.GetComponentsInChildren<MeshFilter>())
-            {
-                var mr = mf.GetComponent<MeshRenderer>();
-                if (mr == null || mf.sharedMesh == null) continue;
-                AddWorldCorners(mf.transform, mf.sharedMesh.bounds, s_cornerCloud);
-                any = true;
-            }
-
-            foreach (var smr in t.GetComponentsInChildren<SkinnedMeshRenderer>())
-            {
-                AddWorldCorners(smr.transform, smr.localBounds, s_cornerCloud);
-                any = true;
-            }
-
-            if (!any)
-                s_cornerCloud.Add(t.position);
-        }
+        FillCornerCloud(targets);
 
         // World axes are the baseline; a target rotation must beat them by 1%
         // so mostly-unrotated selections keep a predictable world-aligned box.
@@ -1206,13 +1194,60 @@ static partial class QuickTransform
             }
         }
 
-        Vector3 axR = best * Vector3.right;
-        Vector3 axU = best * Vector3.up;
-        Vector3 axF = best * Vector3.forward;
+        SetBoundsFromProjection(best, bestMin, bestMax);
+    }
+
+    /// <summary>
+    /// Box on the world axes around all targets and their child mesh renderers: the smallest
+    /// world-aligned box around the corners of their mesh bounds.
+    /// </summary>
+    static void ComputeWorldAlignedBounds(Transform[] targets)
+    {
+        FillCornerCloud(targets);
+        ProjectCloud(Quaternion.identity, s_cornerCloud, out Vector3 min, out Vector3 max);
+        SetBoundsFromProjection(Quaternion.identity, min, max);
+    }
+
+    /// <summary>
+    /// Fills s_cornerCloud with the world-space corners of every renderer's local bounds
+    /// (bare transform positions for renderer-less targets).
+    /// </summary>
+    static void FillCornerCloud(Transform[] targets)
+    {
+        s_cornerCloud.Clear();
+        foreach (var t in targets)
+        {
+            bool any = false;
+
+            foreach (var mf in t.GetComponentsInChildren<MeshFilter>())
+            {
+                var mr = mf.GetComponent<MeshRenderer>();
+                if (mr == null || mf.sharedMesh == null) continue;
+                AddWorldCorners(mf.transform, mf.sharedMesh.bounds, s_cornerCloud);
+                any = true;
+            }
+
+            foreach (var smr in t.GetComponentsInChildren<SkinnedMeshRenderer>())
+            {
+                AddWorldCorners(smr.transform, smr.localBounds, s_cornerCloud);
+                any = true;
+            }
+
+            if (!any)
+                s_cornerCloud.Add(t.position);
+        }
+    }
+
+    /// <summary>Sets the box from a <see cref="ProjectCloud"/> result: the rotation and the min / max along its axes.</summary>
+    static void SetBoundsFromProjection(Quaternion rotation, Vector3 min, Vector3 max)
+    {
+        Vector3 axR = rotation * Vector3.right;
+        Vector3 axU = rotation * Vector3.up;
+        Vector3 axF = rotation * Vector3.forward;
         boundsAxes = new[] { axR, axU, axF };
 
-        Vector3 mid = (bestMin + bestMax) * 0.5f;
-        Vector3 ext = (bestMax - bestMin) * 0.5f;
+        Vector3 mid = (min + max) * 0.5f;
+        Vector3 ext = (max - min) * 0.5f;
         boundsCenter  = axR * mid.x + axU * mid.y + axF * mid.z;
         boundsExtents = new[] { ext.x, ext.y, ext.z };
     }
