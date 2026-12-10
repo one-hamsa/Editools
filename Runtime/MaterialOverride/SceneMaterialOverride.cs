@@ -67,6 +67,16 @@ public static class SceneMaterialOverride
 	public static bool IsModeActive(string modeName) => _isActive && _activeModeName == modeName;
 
 	/// <summary>
+	/// The materials a renderer had before the active mode overrode it. False when no mode is
+	/// active or the renderer is not overridden. Use it when copying a renderer while a mode is on.
+	/// </summary>
+	public static bool TryGetOriginalMaterials(Renderer renderer, out Material[] originals)
+	{
+		originals = null;
+		return _isActive && _backupMaterials != null && _backupMaterials.TryGetValue(renderer, out originals);
+	}
+
+	/// <summary>
 	/// Enters fill mode: applies one material to every opaque renderer slot in the scene.
 	/// If another mode is already active, it is force-exited first.
 	/// </summary>
