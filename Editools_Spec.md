@@ -336,8 +336,8 @@ Enters a modal snap mode for placing objects on surfaces.
 1. Select object(s), press `Alt+A`
 2. Mouse tracking begins — cursor raycasts against all scene `MeshFilter` geometry
 3. Uses Möller–Trumbore triangle intersection (not Physics raycasts) for precision
-4. Object preview follows the mouse, aligned to surface normal. With several objects selected, the active object snaps and the others keep their position and rotation relative to it (one undo step for all)
-5. Press LMB to place; hold and drag left/right to rotate around the placed Y axis (Z with Align Z enabled). Hold Ctrl during rotation to snap to 15-degree increments; release LMB to finish
+4. The preview follows the mouse and aligns the active object to the surface normal. Unity's Center mode snaps the selection center. Pivot mode snaps the active object's pivot. Disable **Use Center/Pivot** in the Snap To Surface settings to always snap the pivot. Other selected objects keep their poses relative to the active object (one undo step for all).
+5. Press LMB to place. Drag left/right to rotate around the Y axis through the snap point (Z with Align Z enabled). Hold Ctrl to snap to 15-degree increments. Release LMB to finish.
 6. Right-click cancels (performs `Undo.PerformUndo` to revert)
 
 ### 6. SelectMaterial (Editor, `I+Click`)
@@ -616,9 +616,7 @@ manager. The manager and primitive share the creation Undo step.
 - `GreyboxSettings.PlaceGreybox(pos, rot, parent)` — shared creation helper used by both menu item and shortcut
 - Menu item (`GameObject > 3D Object > Greybox`) — creates at origin with identity rotation
 - **Ctrl+G shortcut** (`GreyboxCreationShortcut`, context = `SceneView`, gated by `GreyPrimitiveSettings.CanCreate`):
-  - Tracks the last scene-view mouse ray each frame via `SceneView.duringSceneGui` (`MouseMove`/`MouseDrag` events)
-  - On Ctrl+G: fires Möller–Trumbore ray against all active scene `MeshFilter`s (skips existing Greyboxes); on hit, places pivot at surface point with Y aligned to interpolated surface normal and forward derived from world-up projection (same logic as SnapToSurface)
-  - Fallback (no surface hit): places at view-pivot depth along the stored ray, identity rotation
+  - Creates a Greybox at the Scene View pivot and starts Snap To Surface (§5).
   - Full undo via `Undo.RegisterCreatedObjectUndo`
 
 **Editing — Grey Primitive Edit Mode (not QuickTransform):**

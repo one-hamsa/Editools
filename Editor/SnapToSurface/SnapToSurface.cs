@@ -9,8 +9,7 @@ public class SnapToSurface : EditorWindow
 {
     private static bool isSnapping = false;
     private static GameObject selectedObject;
-    private static Vector3 originalPosition;
-    private static Quaternion originalRotation;
+    private static Vector3 s_localCenterOffset;
     private static HashSet<GameObject> ignoredObjects = new HashSet<GameObject>();
     private static GameObject lastHitSurfaceObject;
     private const float RotationDegreesPerPoint = 0.5f;
@@ -55,7 +54,7 @@ public class SnapToSurface : EditorWindow
     {
         s_placementFrozen = frozen;
         if (!frozen)
-            ApplyPlacement();
+            UpdateSnapOffset();
         SceneView.RepaintAll();
     }
 
@@ -157,9 +156,6 @@ public class SnapToSurface : EditorWindow
 
         if (!isSnapping) {
             selectedObject = Selection.activeGameObject;
-            originalPosition = selectedObject.transform.position;
-            originalRotation = selectedObject.transform.rotation;
-
             CollectFollowers();
 
             // Record undo so the snap can be reverted with Ctrl+Z
@@ -169,18 +165,7 @@ public class SnapToSurface : EditorWindow
                 undoTargets[i + 1] = s_followers[i].transform;
             Undo.RegisterCompleteObjectUndo(undoTargets, "Snap To Surface");
 
-            // Build list of objects to ignore (selected objects and all their children)
-            ignoredObjects.Clear();
-            AddIgnoredHierarchy(selectedObject.transform);
-            foreach (var follower in s_followers)
-                AddIgnoredHierarchy(follower.transform);
-
-            BuildSnapMeshCache();
-
-            isSnapping = true;
-            SceneView.duringSceneGui += OnSceneGUI;
-            SnapModeChanged?.Invoke();
-            SceneView.RepaintAll();
+            StartSnapMode();
         }
     }
 
@@ -234,21 +219,36 @@ public class SnapToSurface : EditorWindow
         // undoes the object that was just created.
         SuppressModifierCancelUntilRelease();
 
-        selectedObject   = target;
-        originalPosition = target.transform.position;
-        originalRotation = target.transform.rotation;
+        selectedObject = target;
+        StartSnapMode();
+    }
 
+    private static void StartSnapMode() {
         ignoredObjects.Clear();
-        ignoredObjects.Add(selectedObject);
-        foreach (Transform child in selectedObject.GetComponentsInChildren<Transform>(true))
-            ignoredObjects.Add(child.gameObject);
+        AddIgnoredHierarchy(selectedObject.transform);
+        foreach (var follower in s_followers)
+            AddIgnoredHierarchy(follower.transform);
 
         BuildSnapMeshCache();
 
         isSnapping = true;
+        UpdateSnapOffset();
+        Tools.pivotModeChanged += UpdateSnapOffset;
         SceneView.duringSceneGui += OnSceneGUI;
         SnapModeChanged?.Invoke();
         SceneView.RepaintAll();
+    }
+
+    private static void UpdateSnapOffset() {
+        if (selectedObject == null || s_placementFrozen || s_rotationControl != 0)
+            return;
+
+        // Keep the handle fixed relative to the selection as it rotates, like the followers.
+        Transform primary = selectedObject.transform;
+        s_localCenterOffset = Tools.pivotMode == PivotMode.Center && Selection.activeGameObject == selectedObject
+            ? Quaternion.Inverse(primary.rotation) * (Tools.handlePosition - primary.position)
+            : Vector3.zero;
+        ApplyPlacement();
     }
 
     /// <summary>
@@ -498,7 +498,19 @@ public class SnapToSurface : EditorWindow
 
     private static void ApplyDragRotation(bool snapAngle) {
         float angle = snapAngle ? Mathf.Round(s_rotationAngle / 15f) * 15f : s_rotationAngle;
-        selectedObject.transform.rotation = Quaternion.AngleAxis(angle, s_rotationAxis) * s_rotationStart;
+        ApplyPose(Quaternion.AngleAxis(angle, s_rotationAxis) * s_rotationStart);
+    }
+
+    private static void ApplyPose(Quaternion rotation) {
+        Transform primary = selectedObject.transform;
+        if (s_hasLastHit && !s_placementFrozen) {
+            Vector3 position = s_lastHitPoint + s_lastHitNormal * SurfaceOffset;
+            if (EditoolsSettings.Current.snapUsePivotMode)
+                position -= rotation * s_localCenterOffset;
+            primary.SetPositionAndRotation(position, rotation);
+        } else {
+            primary.rotation = rotation;
+        }
         EditorUtility.SetDirty(selectedObject);
         ApplyFollowers();
     }
@@ -551,13 +563,10 @@ public class SnapToSurface : EditorWindow
     /// points, never the offset direction.
     /// </summary>
     private static void ApplyPlacement() {
-        if (!isSnapping || selectedObject == null || !s_hasLastHit || s_rotationControl != 0)
+        if (!isSnapping || selectedObject == null || !s_hasLastHit || s_placementFrozen || s_rotationControl != 0)
             return;
 
         Vector3 normal = s_lastHitNormal;
-
-        // Position, pushed off the surface along its outward normal by SurfaceOffset.
-        selectedObject.transform.position = s_lastHitPoint + normal * SurfaceOffset;
 
         // Align one axis to the surface normal; the other in-plane axis takes a stable
         // tangent so the object doesn't spin as the cursor moves. Near-level surfaces have
@@ -580,12 +589,10 @@ public class SnapToSurface : EditorWindow
 
         // AlignZToSurface points Z+ (forward) at the aligned normal; otherwise the
         // default points Y+ (up) at it. LookRotation's args are (forward, up).
-        selectedObject.transform.rotation = AlignZToSurface
+        Quaternion rotation = AlignZToSurface
             ? Quaternion.LookRotation(alignNormal, tangent)
             : Quaternion.LookRotation(tangent, alignNormal);
-
-        EditorUtility.SetDirty(selectedObject);
-        ApplyFollowers();
+        ApplyPose(rotation);
     }
 
     /// <summary>
@@ -621,6 +628,7 @@ public class SnapToSurface : EditorWindow
         isSnapping = false;
         s_placementFrozen = false;
         s_suppressModifierCancel = false;
+        Tools.pivotModeChanged -= UpdateSnapOffset;
         SceneView.duringSceneGui -= OnSceneGUI;
         ignoredObjects.Clear();
         s_followers.Clear();

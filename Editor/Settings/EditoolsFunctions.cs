@@ -111,6 +111,7 @@ static class EditoolsFunctions
 		Field(so, nameof(EditoolsSettings.snapSkinnedMeshes), "Skinned Meshes");
 		Field(so, nameof(EditoolsSettings.snapNonStatic), "Non Static");
 		Field(so, nameof(EditoolsSettings.snapTransparentMeshes), "Transparent Meshes");
+		Field(so, nameof(EditoolsSettings.snapUsePivotMode), "Use Center/Pivot");
 		Field(so, nameof(EditoolsSettings.snapAlignZToSurface), "Align Z To Surface");
 		Field(so, nameof(EditoolsSettings.snapFlipAxis), "Flip Axis");
 		Field(so, nameof(EditoolsSettings.snapSurfaceOffset), "Surface Offset");

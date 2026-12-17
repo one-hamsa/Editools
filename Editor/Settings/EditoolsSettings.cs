@@ -129,6 +129,8 @@ sealed class EditoolsSettings : ScriptableSingleton<EditoolsSettings>
 	public bool snapNonStatic;
 	[Tooltip("Also snap to surfaces whose material does not write depth (ZWrite Off).")]
 	public bool snapTransparentMeshes;
+	[Tooltip("Use Unity's Center/Pivot mode to snap the selection center or the active object's pivot. Disable to always snap the pivot.")]
+	public bool snapUsePivotMode = true;
 	[Tooltip("Align the object's Z+ axis to the surface normal instead of its Y+ axis.")]
 	public bool snapAlignZToSurface;
 	[Tooltip("Distance to push the snapped object off the surface along its normal. Negative sinks it in.")]
