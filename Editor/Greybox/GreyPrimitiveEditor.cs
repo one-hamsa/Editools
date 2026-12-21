@@ -131,6 +131,21 @@ public class GreyPrimitiveEditor : Editor
     public override void OnInspectorGUI()
     {
         var prim = (GreyPrimitive)target;
+        if (prim.TryGetComponent<MeshRenderer>(out var renderer))
+        {
+            var group = GreyMeshGroupUpdates.Owner(renderer);
+            for (int i = 1; group != null && i < targets.Length; i++)
+            {
+                var other = (GreyPrimitive)targets[i];
+                if (!other.TryGetComponent<MeshRenderer>(out var r) || GreyMeshGroupUpdates.Owner(r) != group)
+                    group = null;
+            }
+            if (group != null && GUILayout.Button("Select Group · " + group.name))
+            {
+                Selection.activeGameObject = group.gameObject;
+                GUIUtility.ExitGUI();
+            }
+        }
         bool isLive = prim.MeshIsLive;
 
         var rect = EditorGUILayout.GetControlRect(false, EditorGUIUtility.singleLineHeight);

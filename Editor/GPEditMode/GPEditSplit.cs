@@ -213,16 +213,22 @@ static partial class GPEdit
                 EditorUtility.SetDirty(seam.a);
                 EditorUtility.SetDirty(seam.b);
             }
+            // Store centered corners before reparenting so Redo restores the same world geometry.
+            if (GreyPrimitiveSettings.AutoUpdatePivot)
+            {
+                foreach (var split in splits)
+                {
+                    GreyPrimitiveEditor.RecenterGreyboxPivot(split.box, rebuild: false);
+                    GreyPrimitiveEditor.RecenterGreyboxPivot(split.upper, rebuild: false);
+                    Undo.RegisterCompleteObjectUndo(split.box, label);
+                    Undo.RegisterFullObjectHierarchyUndo(split.upper.gameObject, label);
+                }
+            }
             GreyboxLinkHierarchy.Organize(box, label);
             using var selectionScope = ListPool<Object>.Get(out var selection);
             selection.AddRange(Selection.objects);
             foreach (var split in splits)
             {
-                if (GreyPrimitiveSettings.AutoUpdatePivot)
-                {
-                    GreyPrimitiveEditor.RecenterGreyboxPivot(split.box, rebuild: false);
-                    GreyPrimitiveEditor.RecenterGreyboxPivot(split.upper, rebuild: false);
-                }
                 split.box.RebuildMesh();
                 split.upper.RebuildMesh();
                 GreyBooleanOrchestrator.ReBakeFrom(split.box);
@@ -307,6 +313,9 @@ static partial class GPEdit
     }
 
     static void KeepSplitInBoolean(Greybox source, Greybox upper)
-        => GreyBooleanOrchestrator.IncludeLinkedBox(source, upper);
+    {
+        GreyBooleanOrchestrator.IncludeLinkedBox(source, upper);
+        GreyMeshGroupEditor.IncludeLinkedBox(source, upper);
+    }
 }
 #endif

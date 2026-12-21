@@ -48,7 +48,11 @@ static class GreyPrimitiveSaveHook
             NotifySaved(root);
     }
 
-    static void OnPrefabSaved(GameObject prefabRoot) => NotifySaved(prefabRoot);
+    static void OnPrefabSaved(GameObject prefabRoot)
+    {
+        NotifySaved(prefabRoot);
+        GreyMeshGroupUpdates.AfterPrefabSave(prefabRoot);
+    }
 
     static void ClearStaleColliders(GameObject root)
     {
@@ -56,6 +60,7 @@ static class GreyPrimitiveSaveHook
         foreach (var prim in primitives)
             prim.ClearStaleColliderMesh();
         GreyPrimitiveLodBaker.BeforeSave(primitives);
+        GreyMeshGroupUpdates.BeforeSave(root);
     }
 
     static void NotifySaved(GameObject root)
@@ -77,6 +82,7 @@ static class GreyPrimitiveSaveHook
     // Runs before any save, so save hooks that compare stage meshes with the file's see a match.
     static void RelinkStageMeshes(PrefabStage stage)
     {
+        GreyMeshGroupUpdates.Relink(stage);
         var stagePrims = stage.prefabContentsRoot.GetComponentsInChildren<GreyPrimitive>(includeInactive: true);
         // Legitimate filter: a prefab without grey primitives has nothing to relink.
         if (stagePrims.Length == 0) return;

@@ -256,6 +256,7 @@ static class GreyboxLinkHierarchy
             }
         if (boolean) return outsideBoolean;
         var parent = source.transform.parent;
+        if (parent != null && parent.TryGetComponent<GreyMeshGroup>(out _)) return parent.parent;
         using var scope = ListPool<Greybox>.Get(out var boxes);
         Collect(source, boxes);
         var group = FindDestination(boxes);
@@ -267,6 +268,13 @@ static class GreyboxLinkHierarchy
         using var scope = ListPool<Greybox>.Get(out var boxes);
         Collect(seed, boxes);
         if (boxes.Count < 2 || !Validate(boxes)) return;
+        // Keep linked edits in their existing mesh parent. Boolean folders have their own ownership rules.
+        var common = CommonParent(boxes);
+        if (common != null && common.TryGetComponent<GreyMeshGroup>(out _))
+        {
+            foreach (var box in boxes) GreyPrimitiveEditor.RebuildPrimitiveAndDependents(box);
+            return;
+        }
         using var foldersScope = ListPool<Transform>.Get(out var folders);
         Transform destination = FindDestination(boxes);
         CollectFolders(boxes, folders);

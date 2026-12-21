@@ -93,6 +93,7 @@ static class GreyPrimitiveSettings
     // or its plain folder), or the folder of a road and its ledges.
     static bool IsGroup(Transform candidate)
     {
+        if (candidate.TryGetComponent<GreyMeshGroup>(out _)) return true;
         if (candidate.TryGetComponent<GreyPrimitive>(out var primitive))
             return primitive is GreyBooleanResult || primitive is GreyboxCompound || primitive.HasBooleanCuts;
         return GreyboxLinkHierarchy.IsLinkFolder(candidate) || GPEdit.IsLedgeGroupFolder(candidate)
@@ -128,7 +129,8 @@ static class GreyPrimitiveSettings
 
     internal static Transform ResolveParent(Transform parent, Scene scene = default, Transform excludedRoot = null)
     {
-        if (parent != null && parent.GetComponentInParent<GreyPrimitiveManager>(true) != null)
+        if (parent != null && (parent.GetComponentInParent<GreyPrimitiveManager>(true) != null ||
+            parent.GetComponentInParent<GreyMeshGroup>(true) != null))
             return parent;
 
         var stage = parent != null ? PrefabStageUtility.GetPrefabStage(parent.gameObject)

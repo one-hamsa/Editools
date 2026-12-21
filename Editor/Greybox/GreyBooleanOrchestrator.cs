@@ -438,7 +438,7 @@ static class GreyBooleanOrchestrator
     internal static void EnsureManagedInput(GreyPrimitive input)
     {
         var root = GreyGeometry.Root(input);
-        if (root.GetComponentInParent<GreyPrimitiveManager>(true) != null) return;
+        if (root.GetComponentInParent<GreyPrimitiveManager>(true) != null || root.GetComponentInParent<GreyMeshGroup>(true) != null) return;
         var parent = GreyPrimitiveSettings.ResolveParent(root.transform.parent, root.gameObject.scene, root.transform);
         if (input is Greybox box)
         {
@@ -1139,10 +1139,12 @@ static class GreyBooleanOrchestrator
     static void SetEnabled(GreyPrimitive node, bool enabled)
     {
         var renderer = node.GetComponent<MeshRenderer>();
-        if (renderer != null && renderer.enabled != enabled)
+        var group = renderer != null ? GreyMeshGroupUpdates.Owner(renderer) : null;
+        bool draw = enabled && (group == null || group.DrawSeparately);
+        if (renderer != null && renderer.enabled != draw)
         {
             Undo.RecordObject(renderer, k_Label);
-            renderer.enabled = enabled;
+            renderer.enabled = draw;
             GreyPrimitiveLodBaker.Schedule(node);
             EditorUtility.SetDirty(renderer);
             PrefabUtility.RecordPrefabInstancePropertyModifications(renderer);
