@@ -33,7 +33,7 @@ sealed partial class GreyBooleanBake
             polys.Add(p);
         }
 
-        var groups = GroupSurfaces(polys);
+        var groups = GroupSurfaces(polys, density > 0f);
 
         // Each cut level (the faces one Operator carved) can carry its own material, preserved through
         // further booleans. Every level that has an assigned material gets its own submesh/slot, in
@@ -60,7 +60,8 @@ sealed partial class GreyBooleanBake
         foreach (var group in groups)
         {
             int slot = split ? slotForLevel[GroupLevel(group, polys, levels)] : 0;
-            EmitSurface(group, polys, localToWorld, density, uvScale, verts, normals, uvs, slotTris[slot]);
+            float faceDensity = density * polys[group[0]].subdivisionMultiplier;
+            EmitSurface(group, polys, localToWorld, faceDensity, uvScale, verts, normals, uvs, slotTris[slot]);
         }
 
         if (curvedPolys.Count > 0)
@@ -831,7 +832,7 @@ sealed partial class GreyBooleanBake
         }
     }
 
-    List<List<int>> GroupSurfaces(List<CsgPolygon> polygons)
+    List<List<int>> GroupSurfaces(List<CsgPolygon> polygons, bool subdivide)
     {
         var groups = new List<List<int>>(16);
         for (int i = 0; i < polygons.Count; i++)
@@ -839,7 +840,9 @@ sealed partial class GreyBooleanBake
             List<int> match = null;
             foreach (var group in groups)
             {
-                if (!SameSurface(polygons[group[0]], polygons[i])) continue;
+                var first = polygons[group[0]];
+                if (subdivide && first.subdivisionMultiplier != polygons[i].subdivisionMultiplier) continue;
+                if (!SameSurface(first, polygons[i])) continue;
                 match = group;
                 break;
             }

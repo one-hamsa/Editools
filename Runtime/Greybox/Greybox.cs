@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 /// <summary>
 /// Procedural deformable box primitive. Stores 8 corner positions in local space
@@ -13,8 +14,8 @@ using UnityEngine;
 /// Default shape: 1x1x1 unit cube, Y range [0,1], XZ range [-0.5, 0.5].
 ///
 /// Adaptive subdivision: a GreyPrimitiveManager anywhere above in the hierarchy
-/// supplies a vertex density (verts/meter). The mesh is subdivided per local
-/// axis to approach that density, using the world-space bounding-box extents.
+/// supplies a vertex density (verts/meter). Each face scales the box density
+/// and uses the world lengths of its edges.
 /// Edit-time: rebuilt whenever scale or manager density changes.
 /// Runtime: the serialized bake loads as-is — nothing rebuilds.
 /// </summary>
@@ -38,13 +39,34 @@ public class Greybox : GreyPrimitive
 
     public bool[] ActiveFaces => _activeFaces;
 
+    [SerializeField, HideInInspector]
+    [Tooltip("Scale subdivision density per face. 1 uses the box density. 0 leaves the face undivided.")]
+    float[] _faceSubdivisionMultipliers = DefaultFaceSubdivisionMultipliers();
+
+    float[] FaceSubdivisionMultipliers
+    {
+        get
+        {
+            if (_faceSubdivisionMultipliers == null || _faceSubdivisionMultipliers.Length != 6)
+                _faceSubdivisionMultipliers = DefaultFaceSubdivisionMultipliers();
+            return _faceSubdivisionMultipliers;
+        }
+    }
+
+    public float GetFaceSubdivisionMultiplier(int face) => FaceSubdivisionMultipliers[face];
+
+    public void SetFaceSubdivisionMultiplier(int face, float multiplier)
+    {
+        if (float.IsFinite(multiplier)) FaceSubdivisionMultipliers[face] = Mathf.Max(0f, multiplier);
+    }
+
     // Signature of the inputs the mesh was last generated from. Not serialized, so an undo
-    // restores the corners / face flags around it and the mismatch marks the mesh stale.
+    // restores the corners and face settings around it and the mismatch marks the mesh stale.
     [System.NonSerialized] int _builtInputSignature;
     [System.NonSerialized] bool _hasBuiltInputSignature;
 
     /// <summary>
-    /// True when the mesh was generated in this session from corners / face visibility that
+    /// True when the mesh was generated in this session from corners and face settings that
     /// differ from the current ones (typically after an undo or redo). False until the first
     /// generation of the session.
     /// </summary>
@@ -56,7 +78,11 @@ public class Greybox : GreyPrimitive
         {
             int hash = 17;
             for (int i = 0; i < 8; i++) hash = hash * 31 + _corners[i].GetHashCode();
-            for (int face = 0; face < 6; face++) hash = hash * 31 + (IsFaceVisible(face) ? 1 : 0);
+            for (int face = 0; face < 6; face++)
+            {
+                hash = hash * 31 + (IsFaceVisible(face) ? 1 : 0);
+                hash = hash * 31 + GetFaceSubdivisionMultiplier(face).GetHashCode();
+            }
             return hash;
         }
     }
@@ -150,11 +176,13 @@ public class Greybox : GreyPrimitive
 #if UNITY_EDITOR
     internal override SolidForm OwnSolidForm => SolidForm.Box;
 
-    internal override void GetBoxSolid(out Vector3[] corners, out bool[] visibleFaces, out float uvTileScale)
+    internal override void GetBoxSolid(out Vector3[] corners, out bool[] visibleFaces, out float uvTileScale,
+        out float[] faceSubdivisionMultipliers)
     {
         corners = _corners;
         visibleFaces = VisibleFaces;
         uvTileScale = _uvTileScale;
+        faceSubdivisionMultipliers = FaceSubdivisionMultipliers;
     }
 #endif
 
@@ -393,6 +421,7 @@ public class Greybox : GreyPrimitive
     {
         _corners     = DefaultCorners();
         _activeFaces = DefaultActiveFaces();
+        _faceSubdivisionMultipliers = DefaultFaceSubdivisionMultipliers();
     }
 
     protected override void GenerateMesh(Mesh mesh)
@@ -404,7 +433,7 @@ public class Greybox : GreyPrimitive
         for (int face = 0; face < 6; face++)
         {
             if (!IsFaceVisible(face)) continue;
-            ComputeFaceCuts(face, effective, out int sc, out int tc);
+            ComputeFaceCuts(face, effective * GetFaceSubdivisionMultiplier(face), out int sc, out int tc);
             faceRows[face] = sc + 2;
             faceCols[face] = tc + 2;
         }
@@ -485,6 +514,7 @@ public class Greybox : GreyPrimitive
 
         // Clear(false) drops the vertex layout, so a UV channel from an earlier bake doesn't stay serialized.
         mesh.Clear(false);
+        mesh.indexFormat = totalVerts > 65535 ? IndexFormat.UInt32 : IndexFormat.UInt16;
         mesh.vertices  = verts;
         mesh.normals   = normals;
         if (writeUvs) mesh.uv = uvs;
@@ -581,4 +611,7 @@ public class Greybox : GreyPrimitive
 
     static bool[] DefaultActiveFaces() =>
         new bool[] { true, true, true, true, true, true };
+
+    static float[] DefaultFaceSubdivisionMultipliers() =>
+        new float[] { 1f, 1f, 1f, 1f, 1f, 1f };
 }

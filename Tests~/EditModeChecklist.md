@@ -22,6 +22,18 @@ that matches what changed. Each line is one action and what must be true after i
    "Extend Spline", "Insert Vertex", "Delete Vertex", "Delete Vertices", "Reset Handle",
    "Reset Banking", "Split Linked Greyboxes", "Recenter".
 
+### Greybox face subdivision
+
+1. Use a 4 m cube with manager density 1 and Subdiv Mult 2.
+   Select two faces. Shift+RMB on one face handle. Enter 0.5 and press Enter.
+   Only that face changes from an 8x8 grid to 4x4. The render mesh has 672 triangles.
+   The collider keeps 12 triangles. Undo and redo each take one step.
+2. Reopen the field. Change the value and press Esc. The value stays at 0.5.
+   Set Subdiv Mult to 1. The face uses a 2x2 grid. Save and reopen the scene.
+   Set the face to 0 for one quad, then 1 for the same grid as the other faces.
+3. Check the same shortcut on a cut box. RMB drag still extrudes a linked box.
+   Alt+RMB drag extrudes an independent box. RMB click on an edge still splits the box.
+
 ## B. After a change to how meshes are saved
 
 10. Rebuild a scene object, save, reload the scene: mesh still there.

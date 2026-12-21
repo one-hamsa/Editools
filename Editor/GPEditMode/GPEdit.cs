@@ -200,7 +200,11 @@ static partial class GPEdit
 
     // Click actions commit on release; drag actions own their input separately.
 
-    enum ClickAction { SplitEdge, ToggleFace, InsertVertex, DeleteVertex, ResetHandle, ResetBanking, ResetWidth, SplitLedge, ToggleLedgeFace }
+    enum ClickAction
+    {
+        SplitEdge, ToggleFace, FaceSubdivision, InsertVertex, DeleteVertex, ResetHandle,
+        ResetBanking, ResetWidth, SplitLedge, ToggleLedgeFace
+    }
 
     struct PrimitiveClick
     {
@@ -214,21 +218,21 @@ static partial class GPEdit
         public Vector2 mouse;
         public Matrix4x4 cameraMatrix;
         public Matrix4x4 projectionMatrix;
-        public int control; // hotControl held by an MMB click; 0 = the click only observes
+        public int control; // 0 when the click leaves camera navigation active
     }
 
     static PrimitiveClick s_click;
 
     /// <summary>
-    /// Records a click on an element, committed on release. An MMB click takes the mouse, so the Scene View
-    /// does not pan; LMB and RMB clicks only observe and leave the camera navigation untouched.
+    /// Records a click on an element, committed on release. MMB and the face subdivision shortcut
+    /// take the mouse so the Scene View camera stays still.
     /// </summary>
     static void BeginPrimitiveClick(SceneView view, Event e, GreyPrimitive target, ClickAction action, int element,
         float fraction = 0f, int vertexCount = 0)
     {
         CancelPrimitiveClick();
         int control = 0;
-        if (e.button == 2)
+        if (e.button == 2 || action == ClickAction.FaceSubdivision)
         {
             control = GUIUtility.GetControlID(FocusType.Passive);
             GUIUtility.hotControl = control;
@@ -269,7 +273,7 @@ static partial class GPEdit
 
         // Camera controls can consume an event before this callback sees it.
         EventType type = e.rawType;
-        // A held MMB click keeps the mouse while it moves; the release decides whether it was a click.
+        // A captured click keeps the mouse while it moves. The release decides whether it was a click.
         if (click.control != 0 && type == EventType.MouseDrag && e.button == click.button)
         {
             if (e.type != EventType.Used) e.Use();
@@ -294,6 +298,11 @@ static partial class GPEdit
         {
             case ClickAction.SplitEdge: SplitGreyboxEdges((Greybox)click.target, click.element, click.fraction); break;
             case ClickAction.ToggleFace: ToggleGreyboxFace((Greybox)click.target, click.element); break;
+            case ClickAction.FaceSubdivision:
+                if (e.type != EventType.Used) e.Use();
+                UnityEditor.PopupWindow.Show(new Rect(click.mouse, Vector2.zero),
+                    new FaceSubdivisionPopup((Greybox)click.target, click.element));
+                return true;
             case ClickAction.SplitLedge: SplitLedge((Greyroad)click.target, click.fraction); break;
             case ClickAction.ToggleLedgeFace: ToggleLedgeFace((Greyroad)click.target, click.element); break;
             default: if (!CommitSplineClick(click)) return false; break;

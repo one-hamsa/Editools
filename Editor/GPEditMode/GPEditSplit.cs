@@ -265,7 +265,11 @@ static partial class GPEdit
         EditorUtility.CopySerialized(source.GetComponent<MeshRenderer>(), go.GetComponent<MeshRenderer>());
         var collider = source.GetComponent<MeshCollider>();
         if (collider != null) EditorUtility.CopySerialized(collider, go.GetComponent<MeshCollider>());
-        for (int face = 0; face < 6; face++) split.upper.ActiveFaces[face] = source.IsFaceVisible(face);
+        for (int face = 0; face < 6; face++)
+        {
+            split.upper.ActiveFaces[face] = source.IsFaceVisible(face);
+            split.upper.SetFaceSubdivisionMultiplier(face, source.GetFaceSubdivisionMultiplier(face));
+        }
         int mask = 1 << split.axis;
         SplitGreyboxCorners(source.Corners, split.axis, split.fraction, source.Corners, split.upper.Corners);
         var lowerCorners = new int[4];
@@ -280,6 +284,8 @@ static partial class GPEdit
         }
         source.ActiveFaces[split.axis * 2] = false;
         split.upper.ActiveFaces[split.axis * 2 + 1] = false;
+        source.SetFaceSubdivisionMultiplier(split.axis * 2, 1f);
+        split.upper.SetFaceSubdivisionMultiplier(split.axis * 2 + 1, 1f);
         source.AddSeamLink(split.upper, lowerCorners, upperCorners);
         KeepSplitInBoolean(source, split.upper);
     }

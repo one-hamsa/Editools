@@ -77,13 +77,15 @@ public abstract partial class GreyPrimitive
 
     /// <summary>
     /// For <see cref="SolidForm.Box"/>: the corners in local space, in Greybox corner order, the faces that
-    /// are rendered, and the UV tile scale of the faces.
+    /// are rendered, their UV tile scale and the six face subdivision multipliers.
     /// </summary>
-    internal virtual void GetBoxSolid(out Vector3[] corners, out bool[] visibleFaces, out float uvTileScale)
+    internal virtual void GetBoxSolid(out Vector3[] corners, out bool[] visibleFaces, out float uvTileScale,
+        out float[] faceSubdivisionMultipliers)
     {
         corners = null;
         visibleFaces = null;
         uvTileScale = 1f;
+        faceSubdivisionMultipliers = null;
     }
 
     /// <summary>For <see cref="SolidForm.Parts"/>: the primitives whose union is the solid. A deleted part is null.</summary>

@@ -19,6 +19,7 @@ static partial class GPEdit
         ("Shift", "axis lock"),
         ("MMB", "click face to hide / show"),
         ("RMB", "drag face to extrude linked / click edge to split"),
+        ("Shift + RMB", "click a face to set its subdivision multiplier"),
         ("RMB + Alt", "drag face to extrude unlinked"),
         ("Alt while dragging", "symmetrical: opposite face / edge / corner follows"),
     };

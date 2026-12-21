@@ -116,8 +116,8 @@ sealed class CsgPlane
                         b.Add(v);
                     }
                 }
-                if (f.Count >= 3) front.Add(new CsgPolygon(f, polygon.tag, polygon.plane.Clone()));
-                if (b.Count >= 3) back.Add(new CsgPolygon(b, polygon.tag, polygon.plane.Clone()));
+                if (f.Count >= 3) front.Add(polygon.Fragment(f));
+                if (b.Count >= 3) back.Add(polygon.Fragment(b));
                 break;
         }
     }
@@ -129,12 +129,15 @@ sealed class CsgPolygon
     public readonly List<Vector3> verts;
     public readonly CsgPlane plane;
     public readonly int tag;
+    // A later cut can replace the face tag with a cut level. Keep the source density scale.
+    public readonly float subdivisionMultiplier;
 
-    public CsgPolygon(List<Vector3> verts, int tag, CsgPlane plane)
+    public CsgPolygon(List<Vector3> verts, int tag, CsgPlane plane, float subdivisionMultiplier = 1f)
     {
         this.verts = verts;
         this.tag = tag;
         this.plane = plane;
+        this.subdivisionMultiplier = subdivisionMultiplier;
     }
 
     public void Flip()
@@ -143,5 +146,7 @@ sealed class CsgPolygon
         plane.Flip();
     }
 
-    public CsgPolygon Clone() => new CsgPolygon(new List<Vector3>(verts), tag, plane.Clone());
+    public CsgPolygon Fragment(List<Vector3> points) => new CsgPolygon(points, tag, plane.Clone(), subdivisionMultiplier);
+
+    public CsgPolygon Clone() => Fragment(new List<Vector3>(verts));
 }

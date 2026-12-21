@@ -232,6 +232,11 @@ static partial class GPEdit
             // LMB: a click selects the face, a drag moves it (GPEditSubSelection.cs).
             if (e.button == 0) { BeginSubPress(e, gb, SubKind.BoxFace, hoverFace); return; }
             if (e.button != 1) return;
+            if (e.shift && !e.alt)
+            {
+                BeginPrimitiveClick(sv, e, gb, ClickAction.FaceSubdivision, hoverFace);
+                return;
+            }
             StartGreyboxExtrude(gb, hoverFace, e.mousePosition, linked: !e.alt);
         }
         else if (hoverEdge >= 0)
@@ -249,6 +254,64 @@ static partial class GPEdit
         HandleUtility.AddDefaultControl(s_gbControlId);
         GUIUtility.hotControl = s_gbControlId;
         e.Use();
+    }
+
+    sealed class FaceSubdivisionPopup : PopupWindowContent
+    {
+        const string k_Field = "FaceSubdivMultiplier";
+        static readonly GUIContent k_Label = new GUIContent("Face Subdiv Mult",
+            "Multiply the box density on this face. 1 uses the box density. 0 disables subdivision.");
+        readonly Greybox _box;
+        readonly int _face;
+        readonly float _initial;
+        float _value;
+        bool _focusField = true;
+
+        public FaceSubdivisionPopup(Greybox box, int face)
+        {
+            _box = box;
+            _face = face;
+            _initial = _value = box.GetFaceSubdivisionMultiplier(face);
+        }
+
+        public override Vector2 GetWindowSize() => new Vector2(188f, EditorGUIUtility.singleLineHeight + 10f);
+
+        public override void OnGUI(Rect rect)
+        {
+            var e = Event.current;
+            if (e.type == EventType.KeyDown &&
+                (e.keyCode == KeyCode.Escape || e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter))
+            {
+                if (e.keyCode == KeyCode.Escape) _value = _initial;
+                e.Use();
+                editorWindow.Close();
+                return;
+            }
+
+            float height = EditorGUIUtility.singleLineHeight;
+            EditorGUI.LabelField(new Rect(5f, 5f, 103f, height), k_Label);
+            GUI.SetNextControlName(k_Field);
+            _value = EditorGUI.FloatField(new Rect(108f, 5f, rect.width - 113f, height), _value);
+            if (_focusField && e.type == EventType.Repaint)
+            {
+                EditorGUI.FocusTextInControl(k_Field);
+                _focusField = false;
+                editorWindow.Repaint();
+            }
+        }
+
+        public override void OnClose()
+        {
+            // The edited box can be deleted while the popup is open.
+            if (_box == null || !float.IsFinite(_value)) return;
+            float multiplier = Mathf.Max(0f, _value);
+            if (multiplier == _initial) return;
+            Undo.RegisterCompleteObjectUndo(_box, "Greybox Face Subdivision");
+            _box.SetFaceSubdivisionMultiplier(_face, multiplier);
+            GreyPrimitiveEditor.RebuildPrimitiveAndDependents(_box);
+            EditorUtility.SetDirty(_box);
+            SceneView.RepaintAll();
+        }
     }
 
     /// <summary>Hides or shows the clicked face; when it is selected, every selected face gets the clicked face's new state.</summary>

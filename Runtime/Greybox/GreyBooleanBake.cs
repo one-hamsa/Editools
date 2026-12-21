@@ -67,9 +67,9 @@ sealed partial class GreyBooleanBake
         primitive is not null && primitive.OwnSolidForm == form;
 
     /// <summary>The corners of a <see cref="GreyPrimitive.SolidForm.Box"/> input in the host's local space.</summary>
-    Vector3[] BoxCornersInHost(GreyPrimitive box)
+    Vector3[] BoxCornersInHost(GreyPrimitive box, out float[] faceSubdivisionMultipliers)
     {
-        box.GetBoxSolid(out Vector3[] corners, out _, out _);
+        box.GetBoxSolid(out Vector3[] corners, out _, out _, out faceSubdivisionMultipliers);
         return ToLocal(box.transform, corners);
     }
     bool IsDraftBake => _host.IsDraftBake;

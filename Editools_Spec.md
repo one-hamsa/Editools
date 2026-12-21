@@ -810,6 +810,7 @@ handles and a road's anchored (linked) first or last vertex are not.
 | Box face / edge / corner LMB drag | Local: each moves along its own axes by the lead's distances, and offsets add up on shared corners. Global: all move by the lead's world offset. Shift lock, Ctrl and Alt symmetry apply per element |
 | Box face RMB drag (extrude) | Each face extrudes the lead's distance along its own forward axis. Linked extrusions of flush neighbours (same axis, shared edge) are welded side to side; faces at an angle stay separate |
 | Box face MMB | Every selected face gets the clicked face's new visibility |
+| Box face Shift+RMB click | Edit the subdivision multiplier for the clicked face only |
 | Box edge RMB click (split) | Every selected edge's loop is cut at the same fraction; a loop already cut by this click is skipped |
 | Spline vertex LMB drag | Same Local / Global rule as boxes; other splines are rebuilt and recentered too |
 | Spline vertex MMB | All selected vertices are deleted |
@@ -877,6 +878,10 @@ splits it into two vertices that slide apart along the original curve toward the
 vertices, by the distance the cursor has moved from the press (up to 90% of each segment). Both
 vertices' handles are refit to their neighbours on every drag event and their banking is
 blended toward the neighbour each one approaches. A press without a 3 px drag changes nothing.
+
+**Face subdivision.** Shift+RMB on a box face handle opens a float field. Press Enter or
+click outside to apply. Press Esc to cancel. The value multiplies the box density on both
+axes of that face. Use 1 for the base density or 0 for no subdivisions.
 
 RMB on a box face creates a linked extrusion; Alt+RMB creates an independent unlinked box.
 Extrusion follows the face's forward axis in the selected Local/Global frame, preserving all

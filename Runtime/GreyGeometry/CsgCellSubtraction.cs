@@ -282,9 +282,9 @@ static class CsgCellSubtraction
 
     static CsgPolygon Flipped(CsgPolygon polygon)
     {
-        var verts = new List<Vector3>(polygon.verts);
-        verts.Reverse();
-        return new CsgPolygon(verts, polygon.tag, new CsgPlane(-polygon.plane.normal, -polygon.plane.w));
+        var flipped = polygon.Clone();
+        flipped.Flip();
+        return flipped;
     }
 
     /// <summary>Uniform grid over the bounds of all cells: finds the cells a polygon can reach without testing every cell.</summary>

@@ -47,7 +47,7 @@ sealed partial class GreyBooleanBake
             var innermost = InnermostSubject(subject);
             if (HasForm(innermost, GreyPrimitive.SolidForm.Box))
             {
-                innermost.GetBoxSolid(out Vector3[] corners, out activeFaces, out uvScale);
+                innermost.GetBoxSolid(out Vector3[] corners, out activeFaces, out uvScale, out _);
                 _subjLocal = ToLocal(innermost.transform, corners);
             }
             else if (HasForm(innermost, GreyPrimitive.SolidForm.Parts))
@@ -55,9 +55,9 @@ sealed partial class GreyBooleanBake
         }
         else if (HasForm(subject, GreyPrimitive.SolidForm.Box))
         {
-            subject.GetBoxSolid(out Vector3[] corners, out activeFaces, out uvScale);
+            subject.GetBoxSolid(out Vector3[] corners, out activeFaces, out uvScale, out var multipliers);
             _subjLocal = ToLocal(subject.transform, corners);
-            AddBoxPolygons(subjectPolys, _subjLocal, faceTagBase: 0);
+            AddBoxPolygons(subjectPolys, _subjLocal, multipliers, faceTagBase: 0);
         }
         else if (HasForm(subject, GreyPrimitive.SolidForm.Parts))
         {
@@ -202,8 +202,8 @@ sealed partial class GreyBooleanBake
             AddResultPolygons(opPolys, op, keepSubjectFaceTags: false, bodyTag: k_OperatorBodyTag);
         else if (HasForm(op, GreyPrimitive.SolidForm.Box))
         {
-            _opLocal = BoxCornersInHost(op);
-            AddBoxPolygons(opPolys, _opLocal, faceTagBase: k_OperatorFaceBase);
+            _opLocal = BoxCornersInHost(op, out var multipliers);
+            AddBoxPolygons(opPolys, _opLocal, multipliers, faceTagBase: k_OperatorFaceBase);
         }
         else if (HasForm(op, GreyPrimitive.SolidForm.Parts))
         {
@@ -459,7 +459,8 @@ sealed partial class GreyBooleanBake
                 }
                 frozen.Add(polygon);
             }
-            else frozen.Add(IsOperatorTag(polygon.tag) ? new CsgPolygon(polygon.verts, levelTag, polygon.plane) : polygon);
+            else frozen.Add(IsOperatorTag(polygon.tag)
+                ? new CsgPolygon(polygon.verts, levelTag, polygon.plane, polygon.subdivisionMultiplier) : polygon);
         }
         return new CsgSolid(frozen);
     }
@@ -478,7 +479,7 @@ sealed partial class GreyBooleanBake
         bool any = false;
         if (HasForm(input, GreyPrimitive.SolidForm.Box))
         {
-            input.GetBoxSolid(out Vector3[] corners, out _, out _);
+            input.GetBoxSolid(out Vector3[] corners, out _, out _, out _);
             foreach (var corner in corners) Grow(ref bounds, ref any, toLocal.MultiplyPoint3x4(corner));
         }
         // An input cut from another primitive (a Boolean Result) has no shape of its own: its baked solid.
@@ -641,7 +642,7 @@ sealed partial class GreyBooleanBake
         for (int i = 0; i < frames.Length && i * 6 < k_PartFaceRange; i++)
             if (HasForm(parts[i], GreyPrimitive.SolidForm.Box))
             {
-                frames[i] = BoxCornersInHost(parts[i]);
+                frames[i] = BoxCornersInHost(parts[i], out _);
                 // The same corners AddCompoundPolygons welds.
                 if (!parts[i].IsBooleanSolid) WeldSeamCorners(frames[i], welded);
             }
@@ -680,8 +681,8 @@ sealed partial class GreyBooleanBake
         welded.Add(corners);
     }
 
-    void AddBoxPolygons(List<CsgPolygon> dst, Vector3[] corners, int faceTagBase, bool uniformTag = false,
-        bool[] visibility = null, bool positionDiagonal = false)
+    void AddBoxPolygons(List<CsgPolygon> dst, Vector3[] corners, float[] multipliers, int faceTagBase,
+        bool uniformTag = false, bool[] visibility = null, bool positionDiagonal = false)
     {
         // A reflected transform or reparented corner array must still describe an outward solid.
         float volume = 0f;
@@ -705,8 +706,8 @@ sealed partial class GreyBooleanBake
             if (visibility != null && !visibility[face]) tag = k_HiddenSubjectFace;
             if (positionDiagonal && UsesOtherDiagonal(q0, q1, q2, q3))
                 (q0, q1, q2, q3) = (q1, q2, q3, q0);
-            AddTriangle(dst, q0, reverse ? q2 : q1, reverse ? q1 : q2, tag);
-            AddTriangle(dst, q0, reverse ? q3 : q2, reverse ? q2 : q3, tag);
+            AddTriangle(dst, q0, reverse ? q2 : q1, reverse ? q1 : q2, tag, multipliers[face]);
+            AddTriangle(dst, q0, reverse ? q3 : q2, reverse ? q2 : q3, tag, multipliers[face]);
         }
     }
 
@@ -737,8 +738,8 @@ sealed partial class GreyBooleanBake
         }
         if (HasForm(src, GreyPrimitive.SolidForm.Box))
         {
-            src.GetBoxSolid(out Vector3[] corners, out bool[] visibleFaces, out _);
-            AddBoxPolygons(dst, ToLocal(src.transform, corners), tag, uniformTag: true,
+            src.GetBoxSolid(out Vector3[] corners, out bool[] visibleFaces, out _, out var multipliers);
+            AddBoxPolygons(dst, ToLocal(src.transform, corners), multipliers, tag, uniformTag: true,
                 visibility: tag == k_SubjectBodyTag ? visibleFaces : null);
             return;
         }
@@ -809,7 +810,7 @@ sealed partial class GreyBooleanBake
             }
             if (HasForm(part, GreyPrimitive.SolidForm.Box) && !part.IsBooleanSolid)
             {
-                part.GetBoxSolid(out Vector3[] partCorners, out bool[] partVisibleFaces, out _);
+                part.GetBoxSolid(out Vector3[] partCorners, out bool[] partVisibleFaces, out _, out var multipliers);
                 var corners = ToLocal(part.transform, partCorners);
                 WeldSeamCorners(corners, welded);
                 bool[] visibility = tag == k_SubjectBodyTag ? partVisibleFaces : null;
@@ -817,10 +818,10 @@ sealed partial class GreyBooleanBake
                 if (partFrames != null && i * 6 < k_PartFaceRange)
                 {
                     partFrames[i] = corners;
-                    AddBoxPolygons(polygons, corners, partFaceBase + i * 6, visibility: visibility, positionDiagonal: true);
+                    AddBoxPolygons(polygons, corners, multipliers, partFaceBase + i * 6, visibility: visibility, positionDiagonal: true);
                 }
                 else
-                    AddBoxPolygons(polygons, corners, tag, uniformTag: true, visibility: visibility, positionDiagonal: true);
+                    AddBoxPolygons(polygons, corners, multipliers, tag, uniformTag: true, visibility: visibility, positionDiagonal: true);
             }
             else
                 AddMeshPolygons(polygons, part, tag, levelOffset);
@@ -852,10 +853,10 @@ sealed partial class GreyBooleanBake
         return Vector3.Dot(x, Vector3.Cross(y, z)) < 0f;
     }
 
-    static void AddTriangle(List<CsgPolygon> dst, Vector3 a, Vector3 b, Vector3 c, int tag)
+    static void AddTriangle(List<CsgPolygon> dst, Vector3 a, Vector3 b, Vector3 c, int tag, float subdivisionMultiplier = 1f)
     {
         if (CsgPlane.TryFromPoints(a, b, c, out var plane))
-            dst.Add(new CsgPolygon(new List<Vector3>(3) { a, b, c }, tag, plane));
+            dst.Add(new CsgPolygon(new List<Vector3>(3) { a, b, c }, tag, plane, subdivisionMultiplier));
     }
 
     static bool IsSubjectFaceTag(int tag) =>
@@ -931,7 +932,7 @@ sealed partial class GreyBooleanBake
                 tag = copied;
             }
 
-            dst.Add(new CsgPolygon(verts, tag, plane));
+            dst.Add(new CsgPolygon(verts, tag, plane, p.subdivisionMultiplier));
         }
     }
 

@@ -35,13 +35,17 @@ static class Program
                 ops.Add(op);
                 baked = CsgSolid.Subtract(baked, new CsgSolid(Clone(op)));
                 // freeze, as the bake does between levels
-                baked = new CsgSolid(baked.polygons.Select(p => new CsgPolygon(p.verts, p.tag >= 20 && p.tag < 26 ? 200 + level : p.tag, p.plane)).ToList());
+                baked = new CsgSolid(baked.polygons.Select(p => new CsgPolygon(p.verts,
+                    p.tag >= 20 && p.tag < 26 ? 200 + level : p.tag, p.plane, p.subdivisionMultiplier)).ToList());
             }
             var operators = ops.Select(op => new List<CsgCell> { new CsgCell(op, op) }).ToList();
             var subjectFaces = new List<CsgPolygon>(); var operatorFaces = new List<List<CsgPolygon>>();
             CsgCellSubtraction.Subtract(Clone(subject), operators, subjectFaces, operatorFaces);
             var result = new List<CsgPolygon>(subjectFaces);
             foreach (var faces in operatorFaces) result.AddRange(faces);
+            foreach (var piece in result)
+                if (piece.subdivisionMultiplier != FaceMultiplier(piece.tag))
+                    throw new InvalidOperationException($"Case {k} lost the subdivision multiplier on face {piece.tag}.");
             double vo = Volume(baked.polygons), vn = Volume(result), ao = Area(baked.polygons), an = Area(result);
             int on = OpenEdges(result).Count, oo = OpenEdges(baked.polygons).Count;
             if (on > 0) openNew++;
@@ -56,6 +60,8 @@ static class Program
         Console.WriteLine($"FUZZ seed={seed} cases={cases}: differ={differ} casesWithOpenEdges old={openOld} new={openNew}");
         return differ;
     }
+
+    static float FaceMultiplier(int tag) => tag * 0.25f;
 
     static List<CsgPolygon> FuzzBox(System.Random rng, Vector3 centre, float size, float jitter, List<CsgPolygon> snapTo, int tagBase)
     {
@@ -99,8 +105,9 @@ static class Program
         for (int f = 0; f < 6; f++)
         {
             Vector3 q0 = c[faces[f, 0]], q1 = c[faces[f, 1]], q2 = c[faces[f, 2]], q3 = c[faces[f, 3]];
-            Tri(polys, q0, rev ? q2 : q1, rev ? q1 : q2, tagBase + f);
-            Tri(polys, q0, rev ? q3 : q2, rev ? q2 : q3, tagBase + f);
+            float multiplier = FaceMultiplier(tagBase + f);
+            Tri(polys, q0, rev ? q2 : q1, rev ? q1 : q2, tagBase + f, multiplier);
+            Tri(polys, q0, rev ? q3 : q2, rev ? q2 : q3, tagBase + f, multiplier);
         }
         return polys;
     }
@@ -172,7 +179,7 @@ static class Program
     }
 
     static List<CsgPolygon> Clone(List<CsgPolygon> src) =>
-        src.Select(p => new CsgPolygon(new List<Vector3>(p.verts), p.tag, p.plane.Clone())).ToList();
+        src.Select(p => p.Clone()).ToList();
 
     static float R(System.Random r, float a, float b) => a + (float)r.NextDouble() * (b - a);
 
@@ -192,10 +199,10 @@ static class Program
         return polys;
     }
 
-    static bool Tri(List<CsgPolygon> dst, Vector3 a, Vector3 b, Vector3 c, int tag)
+    static bool Tri(List<CsgPolygon> dst, Vector3 a, Vector3 b, Vector3 c, int tag, float subdivisionMultiplier = 1f)
     {
         if (!CsgPlane.TryFromPoints(a, b, c, out var plane)) return false;
-        dst.Add(new CsgPolygon(new List<Vector3>(3) { a, b, c }, tag, plane));
+        dst.Add(new CsgPolygon(new List<Vector3>(3) { a, b, c }, tag, plane, subdivisionMultiplier));
         return true;
     }
 
