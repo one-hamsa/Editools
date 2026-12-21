@@ -76,7 +76,7 @@ static partial class GPEdit
     static void PruneSubSelectionToSelection()
     {
         using var targetsScope = ListPool<GreyPrimitive>.Get(out var targets);
-        using var visitedScope = HashSetPool<int>.Get(out var visited);
+        using var visitedScope = HashSetPool<EntityId>.Get(out var visited);
         foreach (var go in Selection.gameObjects)
             CollectEditablePrimitives(go.GetComponent<GreyPrimitive>(), targets, visited);
         PruneSubSelection(targets);

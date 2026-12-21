@@ -7,10 +7,10 @@ using UnityEngine.Pool;
 static partial class GPEdit
 {
     static GreyPrimitive s_tooltipPrimitive;
-    static void CollectEditablePrimitives(GreyPrimitive primitive, List<GreyPrimitive> targets, HashSet<int> visited)
+    static void CollectEditablePrimitives(GreyPrimitive primitive, List<GreyPrimitive> targets, HashSet<EntityId> visited)
     {
         // Empty Boolean inputs and non-primitive selections are valid.
-        if (primitive == null || !visited.Add(primitive.GetInstanceID())) return;
+        if (primitive == null || !visited.Add(primitive.GetEntityId())) return;
         // The Operators of a primitive cut in place are edited with it.
         if (primitive.HasBooleanCuts)
         {
@@ -38,7 +38,7 @@ static partial class GPEdit
     static void OnSelectionSceneGUI(SceneView sv, Event e)
     {
         using var targetsScope = ListPool<GreyPrimitive>.Get(out var targets);
-        using var visitedScope = HashSetPool<int>.Get(out var visited);
+        using var visitedScope = HashSetPool<EntityId>.Get(out var visited);
         foreach (var go in Selection.gameObjects)
             CollectEditablePrimitives(go.GetComponent<GreyPrimitive>(), targets, visited);
 

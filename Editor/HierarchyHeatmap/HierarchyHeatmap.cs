@@ -16,7 +16,7 @@ public static class HierarchyHeatmap
     static EditoolsSettings Settings => EditoolsSettings.Current;
     static int maxRecent => Settings.heatmapMaxRecent;
     static int maxMarked => Settings.heatmapMaxMarked;
-    private static List<int> recentHierarchySelections = new List<int>(); // Index 0: oldest, last: newest
+    private static List<EntityId> recentHierarchySelections = new List<EntityId>(); // Index 0: oldest, last: newest
     private static List<string> recentProjectSelections = new List<string>(); // Index 0: oldest, last: newest
     static bool s_subscribed;
 
@@ -26,7 +26,7 @@ public static class HierarchyHeatmap
     static float gradientStrength => Settings.heatmapGradientStrength;
 
     // Mark functionality
-    private static List<int> markedHierarchyItems = new List<int>(); // Changed to List to maintain order
+    private static List<EntityId> markedHierarchyItems = new List<EntityId>(); // Changed to List to maintain order
     private static List<string> markedProjectItems = new List<string>(); // Changed to List to maintain order
     static Color markColor => Settings.heatmapMarkColor;
     static float markAlpha => Settings.heatmapMarkAlpha;
@@ -95,14 +95,14 @@ public static class HierarchyHeatmap
 
         if (wanted) {
             Selection.selectionChanged += OnSelectionChanged;
-            EditorApplication.hierarchyWindowItemOnGUI += OnHierarchyItemGUI;
+            EditorApplication.hierarchyWindowItemByEntityIdOnGUI += OnHierarchyItemGUI;
             EditorApplication.projectWindowItemOnGUI += OnProjectItemGUI;
             EditorApplication.update += OnUpdate;
             EditorApplication.playModeStateChanged += OnPlayModeChanged;
             SceneManager.sceneLoaded += OnSceneLoaded;
         } else {
             Selection.selectionChanged -= OnSelectionChanged;
-            EditorApplication.hierarchyWindowItemOnGUI -= OnHierarchyItemGUI;
+            EditorApplication.hierarchyWindowItemByEntityIdOnGUI -= OnHierarchyItemGUI;
             EditorApplication.projectWindowItemOnGUI -= OnProjectItemGUI;
             EditorApplication.update -= OnUpdate;
             EditorApplication.playModeStateChanged -= OnPlayModeChanged;
@@ -161,8 +161,8 @@ public static class HierarchyHeatmap
         if (!string.IsNullOrEmpty(hierarchyData)) {
             string[] items = hierarchyData.Split(',');
             foreach (string item in items) {
-                if (int.TryParse(item, out int id)) {
-                    markedHierarchyItems.Add(id);
+                if (ulong.TryParse(item, out ulong id)) {
+                    markedHierarchyItems.Add(EntityId.FromULong(id));
                 }
             }
         }
@@ -185,8 +185,8 @@ public static class HierarchyHeatmap
     private static void SaveMarkedItems() {
         // Save marked hierarchy items
         List<string> hierarchyStrings = new List<string>();
-        foreach (int id in markedHierarchyItems) {
-            hierarchyStrings.Add(id.ToString());
+        foreach (EntityId id in markedHierarchyItems) {
+            hierarchyStrings.Add(EntityId.ToULong(id).ToString());
         }
         EditorPrefs.SetString("HierarchyHeatmap_MarkedHierarchy", string.Join(",", hierarchyStrings));
 
@@ -223,7 +223,7 @@ public static class HierarchyHeatmap
                 }
             } else if (obj is GameObject go) {
                 // Hierarchy item
-                int id = go.GetInstanceID();
+                EntityId id = go.GetEntityId();
                 if (markedHierarchyItems.Contains(id)) {
                     markedHierarchyItems.Remove(id);
                 } else {
@@ -237,7 +237,7 @@ public static class HierarchyHeatmap
         EditorApplication.RepaintProjectWindow();
     }
 
-    private static void AddMarkedHierarchyItem(int id) {
+    private static void AddMarkedHierarchyItem(EntityId id) {
         markedHierarchyItems.Remove(id); // Remove if exists to re-add at end
         markedHierarchyItems.Add(id);
         if (markedHierarchyItems.Count > maxMarked) {
@@ -297,7 +297,7 @@ public static class HierarchyHeatmap
 
         hierarchyTreeViewController = data ?? treeView;
 
-        isExpandedMethod = hierarchyTreeViewController.GetType().GetMethod("IsExpanded", BindingFlags.Public | BindingFlags.Instance, null, new[] { typeof(int) }, null);
+        isExpandedMethod = hierarchyTreeViewController.GetType().GetMethod("IsExpanded", BindingFlags.Public | BindingFlags.Instance, null, new[] { typeof(EntityId) }, null);
     }
 
     private static void SetupProjectTreeReflection() {
@@ -326,7 +326,7 @@ public static class HierarchyHeatmap
 
         projectTreeViewController = data;
 
-        projectIsExpandedMethod = projectTreeViewController.GetType().GetMethod("IsExpanded", BindingFlags.Public | BindingFlags.Instance, null, new[] { typeof(int) }, null);
+        projectIsExpandedMethod = projectTreeViewController.GetType().GetMethod("IsExpanded", BindingFlags.Public | BindingFlags.Instance, null, new[] { typeof(EntityId) }, null);
     }
 
     private static string GetActiveFolderPath() {
@@ -355,7 +355,7 @@ public static class HierarchyHeatmap
                 string guid = AssetDatabase.AssetPathToGUID(path);
                 AddOrUpdateRecentProject(guid);
             } else if (obj is GameObject go) {
-                int id = go.GetInstanceID();
+                EntityId id = go.GetEntityId();
                 AddOrUpdateRecentHierarchy(id);
             }
         }
@@ -365,7 +365,7 @@ public static class HierarchyHeatmap
         EditorApplication.RepaintProjectWindow();
     }
 
-    private static void AddOrUpdateRecentHierarchy(int id) {
+    private static void AddOrUpdateRecentHierarchy(EntityId id) {
         recentHierarchySelections.Remove(id);
         recentHierarchySelections.Add(id);
         if (recentHierarchySelections.Count > maxRecent) {
@@ -383,7 +383,7 @@ public static class HierarchyHeatmap
         s_recentProjectDirty = true;
     }
 
-    private static void OnHierarchyItemGUI(int instanceID, Rect selectionRect) {
+    private static void OnHierarchyItemGUI(EntityId instanceID, Rect selectionRect) {
         GameObject go = EditorUtility.EntityIdToObject(instanceID) as GameObject;
         if (go == null) return;
 
@@ -446,7 +446,7 @@ public static class HierarchyHeatmap
             int subtreeMax = 0;
             for (int i = recentHierarchySelections.Count - 1; i >= 0; i--) // Iterate from most recent
             {
-                int recentID = recentHierarchySelections[i];
+                EntityId recentID = recentHierarchySelections[i];
                 if (recentID == instanceID) continue;
                 var recentT = s_recentHierarchyTransforms[i];
                 if (recentT != null && recentT.IsChildOf(parentT)) {
@@ -470,7 +470,7 @@ public static class HierarchyHeatmap
         }
     }
 
-    private static int GetHierarchyRecencyTier(int id) {
+    private static int GetHierarchyRecencyTier(EntityId id) {
         int index = recentHierarchySelections.IndexOf(id);
         if (index < 0) return 0;
         float normalized = (float)(index + 1) / recentHierarchySelections.Count;
@@ -502,7 +502,7 @@ public static class HierarchyHeatmap
         if (isFolder) {
             UnityEngine.Object folderObj = AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(path);
             if (folderObj == null) return;
-            int folderInstanceID = folderObj.GetInstanceID();
+            EntityId folderInstanceID = folderObj.GetEntityId();
 
             if (projectIsExpandedMethod != null && projectTreeViewController != null) {
                 try {

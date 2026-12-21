@@ -925,7 +925,7 @@ public class QuickAccess : EditorWindow
 		}
 		else if (IsFolder(obj))
 		{
-			ShowFolderInProjectWindow(obj.GetInstanceID());
+			ShowFolderInProjectWindow(obj.GetEntityId());
 		}
 		else
 		{
@@ -1734,7 +1734,7 @@ public class QuickAccess : EditorWindow
 			return $"gameObject:{GetGameObjectPath(go)}";
 		}
 
-		return $"instance:{obj.GetInstanceID()}";
+		return $"instance:{EntityId.ToULong(obj.GetEntityId())}";
 	}
 
 	static Object ObjectFromID(string id)
@@ -1780,8 +1780,8 @@ public class QuickAccess : EditorWindow
 		else if (id.StartsWith("gameObject:"))
 			result = GetGameObjectFromPath(id.Substring("gameObject:".Length));
 		else if (id.StartsWith("instance:") &&
-		    int.TryParse(id.Substring("instance:".Length), out int iid))
-			result = EditorUtility.EntityIdToObject(iid);
+		    ulong.TryParse(id.Substring("instance:".Length), out ulong iid))
+			result = EditorUtility.EntityIdToObject(EntityId.FromULong(iid));
 
 		if (result != null)
 			s_singleCache[id] = result;
@@ -1891,7 +1891,7 @@ public class QuickAccess : EditorWindow
 	/// show its contents in the right column, and ping (yellow outline) in the tree.
 	/// Uses reflection into ProjectBrowser (same pattern as HierarchyHeatmap).
 	/// </summary>
-	static void ShowFolderInProjectWindow(int folderInstanceId)
+	static void ShowFolderInProjectWindow(EntityId folderInstanceId)
 	{
 		const System.Reflection.BindingFlags kNonPublic =
 			System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
@@ -1921,7 +1921,7 @@ public class QuickAccess : EditorWindow
 			{
 				var frameMethod = tree.GetType().GetMethod("Frame",
 					System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance,
-					null, new[] { typeof(int), typeof(bool), typeof(bool) }, null);
+					null, new[] { typeof(EntityId), typeof(bool), typeof(bool) }, null);
 				frameMethod?.Invoke(tree, new object[] { folderInstanceId, true, true });
 			}
 		}

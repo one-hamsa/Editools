@@ -10,9 +10,9 @@ static class GreyBooleanOrchestrator
 {
     const string k_Label = "Edit Boolean";
     const string k_ExplodeLabel = "Explode Boolean";
-    static readonly Dictionary<int, GreyPrimitive> s_nodes = new Dictionary<int, GreyPrimitive>();
-    static readonly Dictionary<int, long> s_structure = new Dictionary<int, long>();
-    static readonly HashSet<int> s_pending = new HashSet<int>();
+    static readonly Dictionary<EntityId, GreyPrimitive> s_nodes = new Dictionary<EntityId, GreyPrimitive>();
+    static readonly Dictionary<EntityId, long> s_structure = new Dictionary<EntityId, long>();
+    static readonly HashSet<EntityId> s_pending = new HashSet<EntityId>();
 
     // ─── Cuts in place ──────────────────────────────────────────
     // A new Boolean lives on the object it cuts (GreyPrimitive.BooleanCuts): the object keeps its place
@@ -245,8 +245,8 @@ static class GreyBooleanOrchestrator
 
     public static void Sync(GreyPrimitive prim)
     {
-        if (prim == null || !s_pending.Add(prim.GetInstanceID())) return;
-        int id = prim.GetInstanceID();
+        if (prim == null || !s_pending.Add(prim.GetEntityId())) return;
+        EntityId id = prim.GetEntityId();
         EditorApplication.delayCall += () =>
         {
             s_pending.Remove(id);
@@ -347,8 +347,8 @@ static class GreyBooleanOrchestrator
             || EditorUtility.IsPersistent(op)) reason = "Boolean inputs must belong to the same scene or prefab stage.";
         if (reason == null)
         {
-            using var subjectScope = HashSetPool<int>.Get(out var subjectInputs);
-            using var operatorScope = HashSetPool<int>.Get(out var operatorInputs);
+            using var subjectScope = HashSetPool<EntityId>.Get(out var subjectInputs);
+            using var operatorScope = HashSetPool<EntityId>.Get(out var operatorInputs);
             CollectProspectiveInputs(subject, subjectInputs);
             CollectProspectiveInputs(op, operatorInputs);
             if (subjectInputs.Overlaps(operatorInputs)) reason = "A Boolean's complete inputs must not share linked geometry.";
@@ -356,7 +356,7 @@ static class GreyBooleanOrchestrator
         return reason;
     }
 
-    static void CollectProspectiveInputs(GreyPrimitive root, HashSet<int> inputs)
+    static void CollectProspectiveInputs(GreyPrimitive root, HashSet<EntityId> inputs)
     {
         using var nodesScope = ListPool<GreyPrimitive>.Get(out var nodes);
         using var boxesScope = ListPool<Greybox>.Get(out var boxes);
@@ -364,7 +364,7 @@ static class GreyBooleanOrchestrator
         for (int i = 0; i < nodes.Count; i++)
         {
             var node = nodes[i];
-            if (node == null || !inputs.Add(node.GetInstanceID())) continue;
+            if (node == null || !inputs.Add(node.GetEntityId())) continue;
             node.GetBooleanOperators(nodes);
             if (node is GreyBooleanResult result) { nodes.Add(result.Subject); nodes.Add(result.Operator); }
             else if (node is GreyboxCompound compound) nodes.AddRange(compound.Parts);
@@ -650,7 +650,7 @@ static class GreyBooleanOrchestrator
         using var sharedScope = ListPool<GreyPrimitive>.Get(out var shared);
         using var pendingScope = ListPool<GreyPrimitive>.Get(out var pending);
         using var consumersScope = ListPool<GreyPrimitive>.Get(out var consumers);
-        using var visitedScope = HashSetPool<int>.Get(out var visited);
+        using var visitedScope = HashSetPool<EntityId>.Get(out var visited);
         // The primitives of the tree that are cut in place. They stay; their Operators leave them.
         using var cutHostsScope = ListPool<GreyPrimitive>.Get(out var cutHosts);
         bool hasResult = false;
@@ -658,7 +658,7 @@ static class GreyBooleanOrchestrator
         for (int i = 0; i < pending.Count; i++)
         {
             var node = pending[i];
-            if (node == null || !visited.Add(node.GetInstanceID())) continue;
+            if (node == null || !visited.Add(node.GetEntityId())) continue;
             consumers.Clear();
             CollectConsumers(node, consumers);
             // Inputs of one tree never overlap, so a second consumer always lies outside the tree.
@@ -705,17 +705,17 @@ static class GreyBooleanOrchestrator
         Undo.SetCurrentGroupName(k_ExplodeLabel);
         var host = root.transform.parent;
 
-        using var treeScope = HashSetPool<int>.Get(out var tree);
-        foreach (var node in nodes) tree.Add(node.GetInstanceID());
-        foreach (var cutHost in cutHosts) tree.Add(cutHost.GetInstanceID());
+        using var treeScope = HashSetPool<EntityId>.Get(out var tree);
+        foreach (var node in nodes) tree.Add(node.GetEntityId());
+        foreach (var cutHost in cutHosts) tree.Add(cutHost.GetEntityId());
         foreach (var kept in shared)
         {
             consumers.Clear();
             CollectConsumers(kept, consumers);
             GreyPrimitive consumer = null;
             foreach (var candidate in consumers)
-                if (!tree.Contains(candidate.GetInstanceID())) { consumer = candidate; break; }
-            if (kept.GeometryOwner == null || tree.Contains(kept.GeometryOwner.GetInstanceID())) SetOwner(kept, consumer);
+                if (!tree.Contains(candidate.GetEntityId())) { consumer = candidate; break; }
+            if (kept.GeometryOwner == null || tree.Contains(kept.GeometryOwner.GetEntityId())) SetOwner(kept, consumer);
             if (InsideNodes(kept.transform, nodes) || BelowAnother(kept, cutHosts)) MoveInput(kept, host);
         }
 
@@ -754,14 +754,14 @@ static class GreyBooleanOrchestrator
             Undo.DestroyObjectImmediate(node.gameObject);
         }
 
-        using var organizedScope = HashSetPool<int>.Get(out var organized);
+        using var organizedScope = HashSetPool<EntityId>.Get(out var organized);
         using var boxesScope = ListPool<Greybox>.Get(out var boxes);
         foreach (var leaf in leaves)
         {
-            if (!(leaf is Greybox box) || organized.Contains(box.GetInstanceID())) continue;
+            if (!(leaf is Greybox box) || organized.Contains(box.GetEntityId())) continue;
             boxes.Clear();
             GreyboxLinkHierarchy.Collect(box, boxes);
-            foreach (var member in boxes) organized.Add(member.GetInstanceID());
+            foreach (var member in boxes) organized.Add(member.GetEntityId());
             if (boxes.Count > 1) GreyboxLinkHierarchy.Organize(box, k_ExplodeLabel);
         }
         foreach (var kept in shared) ReBakeFrom(kept);
@@ -830,7 +830,7 @@ static class GreyBooleanOrchestrator
             if (consumers.Count == 0) MoveInput(input, host);
         }
         if (input is GreyboxCompound || input is GreyBooleanResult || input.HasBooleanCuts) RebuildTree(input);
-        using var scope = HashSetPool<int>.Get(out var visited);
+        using var scope = HashSetPool<EntityId>.Get(out var visited);
         RefreshVisibility(input, false, visited);
     }
 
@@ -907,14 +907,14 @@ static class GreyBooleanOrchestrator
     static void QueuePendingForClosingPass()
     {
         if (s_pendingNodes.Count == 0) return;
-        using var visitedScope = HashSetPool<int>.Get(out var visited);
+        using var visitedScope = HashSetPool<EntityId>.Get(out var visited);
         using var pendingScope = ListPool<GreyPrimitive>.Get(out var pending);
         pending.AddRange(s_pendingNodes);
         s_pendingNodes.Clear();
         for (int i = 0; i < pending.Count; i++)
         {
             var current = pending[i];
-            if (current == null || !visited.Add(current.GetInstanceID())) continue;
+            if (current == null || !visited.Add(current.GetEntityId())) continue;
             GreyPrimitive.QueueDeferredRebuild(current);
             CollectConsumers(current, pending);
         }
@@ -975,7 +975,7 @@ static class GreyBooleanOrchestrator
     internal static void CollectConsumers(GreyPrimitive input, List<GreyPrimitive> consumers)
     {
         var owner = GreyGeometry.Owner(input);
-        if (owner != null && !s_nodes.ContainsKey(owner.GetInstanceID())) consumers.Add(owner);
+        if (owner != null && !s_nodes.ContainsKey(owner.GetEntityId())) consumers.Add(owner);
         foreach (var candidate in s_nodes.Values)
             if (candidate != null && GreyGeometry.Owns(candidate, input)) consumers.Add(candidate);
     }
@@ -996,32 +996,32 @@ static class GreyBooleanOrchestrator
 
     static void RebuildChangedNodes(List<GreyPrimitive> changed)
     {
-        using var dirtyScope = HashSetPool<int>.Get(out var dirty);
+        using var dirtyScope = HashSetPool<EntityId>.Get(out var dirty);
         using var rootsScope = ListPool<GreyPrimitive>.Get(out var roots);
         using var pendingScope = ListPool<GreyPrimitive>.Get(out var pending);
         pending.AddRange(changed);
         for (int i = 0; i < pending.Count; i++)
         {
             var current = pending[i];
-            if (current == null || !dirty.Add(current.GetInstanceID())) continue;
+            if (current == null || !dirty.Add(current.GetEntityId())) continue;
             int count = pending.Count;
             CollectConsumers(current, pending);
             if (pending.Count == count) roots.Add(current);
         }
-        using var visitedScope = HashSetPool<int>.Get(out var visited);
-        using var activeScope = HashSetPool<int>.Get(out var active);
+        using var visitedScope = HashSetPool<EntityId>.Get(out var visited);
+        using var activeScope = HashSetPool<EntityId>.Get(out var active);
         foreach (var root in roots)
         {
             if (!RebuildNode(root, visited, active, dirty)) continue;
-            using var visibilityScope = HashSetPool<int>.Get(out var visible);
+            using var visibilityScope = HashSetPool<EntityId>.Get(out var visible);
             RefreshVisibility(root, false, visible);
         }
     }
 
     internal static void RebuildTree(GreyPrimitive root)
     {
-        using var visitedScope = HashSetPool<int>.Get(out var visited);
-        using var activeScope = HashSetPool<int>.Get(out var active);
+        using var visitedScope = HashSetPool<EntityId>.Get(out var visited);
+        using var activeScope = HashSetPool<EntityId>.Get(out var active);
         s_orderedPasses++;
         try
         {
@@ -1035,10 +1035,10 @@ static class GreyBooleanOrchestrator
         RefreshVisibility(root, false, visited);
     }
 
-    static bool RebuildNode(GreyPrimitive node, HashSet<int> visited, HashSet<int> active, HashSet<int> dirty = null)
+    static bool RebuildNode(GreyPrimitive node, HashSet<EntityId> visited, HashSet<EntityId> active, HashSet<EntityId> dirty = null)
     {
         if (node == null) return true; // Deleted inputs contribute an empty solid.
-        int id = node.GetInstanceID();
+        EntityId id = node.GetEntityId();
         if (visited.Contains(id)) return true;
         if (!active.Add(id)) { Debug.LogError("[GreyBoolean] Geometry inputs contain a cycle.", node); return false; }
         // The Operators of a primitive cut in place are its inputs, whatever its type.
@@ -1082,9 +1082,9 @@ static class GreyBooleanOrchestrator
         return true;
     }
 
-    static void RefreshVisibility(GreyPrimitive node, bool consumed, HashSet<int> visited)
+    static void RefreshVisibility(GreyPrimitive node, bool consumed, HashSet<EntityId> visited)
     {
-        if (node == null || !visited.Add(node.GetInstanceID())) return;
+        if (node == null || !visited.Add(node.GetEntityId())) return;
         consumed |= IsConsumed(node);
         // A compound shows nothing itself, its parts do; cut in place it shows the cut mesh instead of them.
         bool cutInPlace = node.HasBooleanCuts;
@@ -1110,7 +1110,7 @@ static class GreyBooleanOrchestrator
     {
         using var pendingScope = ListPool<GreyPrimitive>.Get(out var pending);
         using var scope = ListPool<GreyPrimitive>.Get(out var consumers);
-        using var visitedScope = HashSetPool<int>.Get(out var visited);
+        using var visitedScope = HashSetPool<EntityId>.Get(out var visited);
         pending.Add(input);
         for (int i = 0; i < pending.Count; i++)
         {
@@ -1119,7 +1119,7 @@ static class GreyBooleanOrchestrator
             CollectConsumers(node, consumers);
             foreach (var consumer in consumers)
             {
-                if (!visited.Add(consumer.GetInstanceID())) continue;
+                if (!visited.Add(consumer.GetEntityId())) continue;
                 if (consumer is GreyBooleanResult || consumer.HasBooleanOperator(node)
                     || (consumer is GreyboxCompound && consumer.HasBooleanCuts)) return true;
                 pending.Add(consumer);
@@ -1152,7 +1152,7 @@ static class GreyBooleanOrchestrator
     {
         if (node == null || EditorUtility.IsPersistent(node) || !node.gameObject.scene.IsValid()) return;
         if (!(node is GreyboxCompound || node is GreyBooleanResult || node.HasBooleanCuts)) return;
-        int id = node.GetInstanceID();
+        EntityId id = node.GetEntityId();
         s_nodes[id] = node;
         if (!s_structure.ContainsKey(id)) s_structure[id] = StructureSignature(node);
     }
@@ -1160,14 +1160,14 @@ static class GreyBooleanOrchestrator
     static long StructureSignature(GreyPrimitive node)
     {
         long h = 17;
-        foreach (var cut in node.BooleanCuts) h = h * 31 + (cut.Operator != null ? cut.Operator.GetInstanceID() : 0);
+        foreach (var cut in node.BooleanCuts) h = h * 31 + (cut.Operator != null ? cut.Operator.GetEntityId().GetHashCode() : 0);
         if (node is GreyBooleanResult result)
         {
-            h = h * 31 + (result.Subject != null ? result.Subject.GetInstanceID() : 0);
-            h = h * 31 + (result.Operator != null ? result.Operator.GetInstanceID() : 0);
+            h = h * 31 + (result.Subject != null ? result.Subject.GetEntityId().GetHashCode() : 0);
+            h = h * 31 + (result.Operator != null ? result.Operator.GetEntityId().GetHashCode() : 0);
         }
         else if (node is GreyboxCompound compound)
-            foreach (var part in compound.Parts) h = h * 31 + (part != null ? part.GetInstanceID() : 0);
+            foreach (var part in compound.Parts) h = h * 31 + (part != null ? part.GetEntityId().GetHashCode() : 0);
         return h;
     }
 
@@ -1175,13 +1175,13 @@ static class GreyBooleanOrchestrator
     internal static void RefreshStructure()
     {
         using var nodesScope = ListPool<GreyPrimitive>.Get(out var nodes);
-        using var removedScope = ListPool<int>.Get(out var removed);
+        using var removedScope = ListPool<EntityId>.Get(out var removed);
         foreach (var pair in s_nodes)
         {
             if (pair.Value == null) { removed.Add(pair.Key); continue; }
             if (s_structure[pair.Key] != StructureSignature(pair.Value)) nodes.Add(pair.Value);
         }
-        foreach (int id in removed) { s_nodes.Remove(id); s_structure.Remove(id); }
+        foreach (EntityId id in removed) { s_nodes.Remove(id); s_structure.Remove(id); }
         RebuildChanged(nodes);
     }
 

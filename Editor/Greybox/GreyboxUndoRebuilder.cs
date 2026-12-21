@@ -28,8 +28,8 @@ static class GreyboxUndoRebuilder
 
     // Last-known state, so a transform / manager change can be classified as "actually scale" or
     // "actually density" rather than any property edit. Keyed by instance id; populated lazily.
-    static readonly Dictionary<int, Vector3> s_scaleByInstance     = new Dictionary<int, Vector3>();
-    static readonly Dictionary<int, int>     s_signatureByInstance = new Dictionary<int, int>();
+    static readonly Dictionary<EntityId, Vector3> s_scaleByInstance     = new Dictionary<EntityId, Vector3>();
+    static readonly Dictionary<EntityId, int>     s_signatureByInstance = new Dictionary<EntityId, int>();
 
     // Reused across undos to dedupe the final rebuild set without per-undo allocation.
     static readonly HashSet<GreyPrimitive> s_rebuild = new HashSet<GreyPrimitive>();
@@ -57,7 +57,7 @@ static class GreyboxUndoRebuilder
                 continue;
 
             stream.GetChangeGameObjectOrComponentPropertiesEvent(i, out var data);
-            var obj = EditorUtility.EntityIdToObject(data.instanceId);
+            var obj = EditorUtility.EntityIdToObject(data.entityId);
             if (obj == null) continue;
 
             switch (obj)
@@ -86,7 +86,7 @@ static class GreyboxUndoRebuilder
         if (tr == null) return;
         if (tr.GetComponentInChildren<GreyPrimitive>(includeInactive: true) == null) return;
 
-        int id = tr.GetInstanceID();
+        EntityId id = tr.GetEntityId();
         Vector3 scale = tr.localScale;
         bool changed = !s_scaleByInstance.TryGetValue(id, out var prev) || prev != scale;
         s_scaleByInstance[id] = scale;
@@ -98,7 +98,7 @@ static class GreyboxUndoRebuilder
     static void RecordManagerIfDensityChanged(GreyPrimitiveManager mgr)
     {
         if (mgr == null) return;
-        int id = mgr.GetInstanceID();
+        EntityId id = mgr.GetEntityId();
         int sig = mgr.ComputeDensitySignature();
         bool changed = !s_signatureByInstance.TryGetValue(id, out var prev) || prev != sig;
         s_signatureByInstance[id] = sig;

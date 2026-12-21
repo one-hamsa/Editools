@@ -63,8 +63,8 @@ public static class GreyGeometry
 
     public static GreyPrimitive Root(GreyPrimitive input)
     {
-        using var scope = UnityEngine.Pool.HashSetPool<int>.Get(out var visited);
-        while (input != null && visited.Add(input.GetInstanceID()))
+        using var scope = UnityEngine.Pool.HashSetPool<EntityId>.Get(out var visited);
+        while (input != null && visited.Add(input.GetEntityId()))
         {
             var owner = Owner(input);
             if (owner == null) return input;
@@ -76,13 +76,13 @@ public static class GreyGeometry
 
     public static bool Contains(GreyPrimitive root, GreyPrimitive input)
     {
-        using var visitedScope = UnityEngine.Pool.HashSetPool<int>.Get(out var visited);
+        using var visitedScope = UnityEngine.Pool.HashSetPool<EntityId>.Get(out var visited);
         using var scope = UnityEngine.Pool.ListPool<GreyPrimitive>.Get(out var pending);
         pending.Add(root);
         for (int i = 0; i < pending.Count; i++)
         {
             var node = pending[i];
-            if (node == null || !visited.Add(node.GetInstanceID())) continue;
+            if (node == null || !visited.Add(node.GetEntityId())) continue;
             if (node == input) return true;
             node.GetBooleanOperators(pending);
             if (node is GreyBooleanResult result) { pending.Add(result.Subject); pending.Add(result.Operator); }

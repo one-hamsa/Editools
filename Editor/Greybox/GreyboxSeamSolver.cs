@@ -62,17 +62,17 @@ static class GreyboxSeamSolver
         // Apply after the originating selection operation, using its final selection.
         using var objectsScope = ListPool<Object>.Get(out var objects);
         using var boxesScope = ListPool<Greybox>.Get(out var boxes);
-        using var visitedScope = HashSetPool<int>.Get(out var visited);
+        using var visitedScope = HashSetPool<EntityId>.Get(out var visited);
         objects.AddRange(Selection.objects);
         foreach (var go in Selection.gameObjects)
             if (!EditorUtility.IsPersistent(go) && go.TryGetComponent<Greybox>(out var box)
-                && visited.Add(box.GetInstanceID())) boxes.Add(box);
+                && visited.Add(box.GetEntityId())) boxes.Add(box);
         for (int i = 0; i < boxes.Count; i++)
         {
             using var seamsScope = ListPool<Greybox.Seam>.Get(out var seams);
             boxes[i].GetSeams(seams);
             foreach (var seam in seams)
-                if (!EditorUtility.IsPersistent(seam.other) && visited.Add(seam.other.GetInstanceID()))
+                if (!EditorUtility.IsPersistent(seam.other) && visited.Add(seam.other.GetEntityId()))
                 {
                     boxes.Add(seam.other);
                     if (!objects.Contains(seam.other.gameObject)) objects.Add(seam.other.gameObject);

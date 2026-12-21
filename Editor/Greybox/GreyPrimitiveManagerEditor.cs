@@ -3,6 +3,7 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.Pool;
+using UnityEngine.SceneManagement;
 
 [CustomEditor(typeof(GreyPrimitiveManager))]
 [CanEditMultipleObjects]
@@ -20,13 +21,13 @@ public class GreyPrimitiveManagerEditor : Editor
         "after their inputs.");
 
     int[] _lastSignatures;
-    static readonly Dictionary<int, GreyPrimitiveManager> s_managers = new Dictionary<int, GreyPrimitiveManager>();
-    static readonly Dictionary<int, GreyPrimitiveManager> s_primaries = new Dictionary<int, GreyPrimitiveManager>();
+    static readonly Dictionary<EntityId, GreyPrimitiveManager> s_managers = new Dictionary<EntityId, GreyPrimitiveManager>();
+    static readonly Dictionary<SceneHandle, GreyPrimitiveManager> s_primaries = new Dictionary<SceneHandle, GreyPrimitiveManager>();
 
     internal static void Register(GreyPrimitiveManager manager)
     {
         if (manager == null || EditorUtility.IsPersistent(manager) || !manager.gameObject.scene.IsValid()) return;
-        s_managers[manager.GetInstanceID()] = manager;
+        s_managers[manager.GetEntityId()] = manager;
     }
 
     static void MakePrimary(GreyPrimitiveManager manager)
@@ -59,22 +60,22 @@ public class GreyPrimitiveManagerEditor : Editor
 
     internal static void NormalizePrimaryManagers()
     {
-        using var scope = ListPool<int>.Get(out var removed);
+        using var sceneScope = ListPool<SceneHandle>.Get(out var removedScenes);
+        using var scope = ListPool<EntityId>.Get(out var removed);
         foreach (var pair in s_primaries)
             if (pair.Value == null || !pair.Value.Primary || pair.Value.gameObject.scene.handle != pair.Key
-                || !pair.Value.gameObject.scene.isLoaded) removed.Add(pair.Key);
-        foreach (int id in removed) s_primaries.Remove(id);
-        removed.Clear();
+                || !pair.Value.gameObject.scene.isLoaded) removedScenes.Add(pair.Key);
+        foreach (SceneHandle handle in removedScenes) s_primaries.Remove(handle);
         foreach (var pair in s_managers)
         {
             var manager = pair.Value;
             if (manager == null || !manager.gameObject.scene.isLoaded) { removed.Add(pair.Key); continue; }
             if (!manager.Primary) continue;
-            int scene = manager.gameObject.scene.handle;
+            SceneHandle scene = manager.gameObject.scene.handle;
             if (!s_primaries.TryGetValue(scene, out var primary)) s_primaries[scene] = manager;
             else if (primary != manager) ClearPrimary(manager, recordUndo: false);
         }
-        foreach (int id in removed) s_managers.Remove(id);
+        foreach (EntityId id in removed) s_managers.Remove(id);
     }
 
     void OnEnable()

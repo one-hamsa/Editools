@@ -43,7 +43,7 @@ static partial class GPEdit
         float fraction = GreyboxSplitFraction(box, edge, mouse);
         if (fraction <= 0.001f || fraction >= 0.999f) return;
         using var splitsScope = ListPool<BoxSplit>.Get(out var splits);
-        using var mapScope = DictionaryPool<int, BoxSplit>.Get(out var byId);
+        using var mapScope = DictionaryPool<EntityId, BoxSplit>.Get(out var byId);
         using var seamsScope = ListPool<SplitSeam>.Get(out var seams);
         if (!PlanGreyboxSplit(box, edge / 4, fraction, splits, byId, seams)) return;
         Handles.color = GPEditShared.CreateLoop;
@@ -85,11 +85,11 @@ static partial class GPEdit
     }
 
     static bool PlanGreyboxSplit(Greybox root, int axis, float fraction, List<BoxSplit> splits,
-        Dictionary<int, BoxSplit> byId, List<SplitSeam> seams)
+        Dictionary<EntityId, BoxSplit> byId, List<SplitSeam> seams)
     {
         var first = new BoxSplit { box = root, axis = axis, fraction = fraction };
         splits.Add(first);
-        byId.Add(root.GetInstanceID(), first);
+        byId.Add(root.GetEntityId(), first);
         for (int i = 0; i < splits.Count; i++)
         {
             var split = splits[i];
@@ -100,7 +100,7 @@ static partial class GPEdit
                 if (!SeamCrossesCut(seam.corners, split.axis)) continue;
                 if (!MapSeamCut(seam.corners, seam.otherCorners, split.axis, split.fraction,
                     out int mappedAxis, out float mappedFraction)) return false;
-                int id = seam.other.GetInstanceID();
+                EntityId id = seam.other.GetEntityId();
                 if (byId.TryGetValue(id, out var existing))
                 {
                     if (existing.axis != mappedAxis || Mathf.Abs(existing.fraction - mappedFraction) > 1e-4f) return false;
@@ -119,7 +119,7 @@ static partial class GPEdit
             split.box.GetSeams(links);
             foreach (var seam in links)
             {
-                if (byId.ContainsKey(seam.other.GetInstanceID()) && split.box.GetInstanceID() > seam.other.GetInstanceID()) continue;
+                if (byId.ContainsKey(seam.other.GetEntityId()) && split.box.GetEntityId() > seam.other.GetEntityId()) continue;
                 seams.Add(new SplitSeam { a = split.box, b = seam.other, aCorners = seam.corners, bCorners = seam.otherCorners });
             }
         }
@@ -143,7 +143,7 @@ static partial class GPEdit
         using var elementsScope = ListPool<SubElement>.Get(out var elements);
         elements.AddRange(s_subSelection);
         ClearSubSelection();
-        using var cutScope = HashSetPool<long>.Get(out var cut);
+        using var cutScope = HashSetPool<(EntityId box, int axis)>.Get(out var cut);
         Undo.IncrementCurrentGroup();
         int group = Undo.GetCurrentGroup();
         foreach (var element in elements)
@@ -152,7 +152,7 @@ static partial class GPEdit
             int axis = element.index / 4;
             if (cut.Contains(SplitKey(target, axis))) continue;
             using var splitsScope = ListPool<BoxSplit>.Get(out var splits);
-            using var mapScope = DictionaryPool<int, BoxSplit>.Get(out var byId);
+            using var mapScope = DictionaryPool<EntityId, BoxSplit>.Get(out var byId);
             using var seamsScope = ListPool<SplitSeam>.Get(out var seams);
             if (PlanGreyboxSplit(target, axis, fraction, splits, byId, seams))
                 foreach (var split in splits) cut.Add(SplitKey(split.box, split.axis));
@@ -162,14 +162,14 @@ static partial class GPEdit
         Undo.CollapseUndoOperations(group);
     }
 
-    static long SplitKey(Greybox box, int axis) => ((long)box.GetInstanceID() << 2) | (uint)axis;
+    static (EntityId box, int axis) SplitKey(Greybox box, int axis) => (box.GetEntityId(), axis);
 
     static void SplitGreybox(Greybox box, int edge, float fraction)
     {
         if (!GreyboxLinkHierarchy.CanLink(box, box)) return;
         if (fraction <= 0.001f || fraction >= 0.999f) return;
         using var splitsScope = ListPool<BoxSplit>.Get(out var splits);
-        using var mapScope = DictionaryPool<int, BoxSplit>.Get(out var byId);
+        using var mapScope = DictionaryPool<EntityId, BoxSplit>.Get(out var byId);
         using var seamsScope = ListPool<SplitSeam>.Get(out var seams);
         if (!PlanGreyboxSplit(box, edge / 4, fraction, splits, byId, seams))
         {
@@ -195,8 +195,8 @@ static partial class GPEdit
             foreach (var split in splits) ApplyGreyboxSplit(split);
             foreach (var seam in seams)
             {
-                byId.TryGetValue(seam.a.GetInstanceID(), out var a);
-                byId.TryGetValue(seam.b.GetInstanceID(), out var b);
+                byId.TryGetValue(seam.a.GetEntityId(), out var a);
+                byId.TryGetValue(seam.b.GetEntityId(), out var b);
                 if (a != null && b != null && SeamCrossesCut(seam.aCorners, a.axis))
                 {
                     bool reverse = ((seam.aCorners[0] & (1 << a.axis)) == 0)

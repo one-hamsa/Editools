@@ -19,7 +19,7 @@ static class GreyBooleanLiveWatcher
 
     static int s_refCount;
     static bool s_ownsDeferredPersist;
-    static readonly Dictionary<(int input, int consumer), State> s_lastState = new Dictionary<(int, int), State>();
+    static readonly Dictionary<(EntityId input, EntityId consumer), State> s_lastState = new Dictionary<(EntityId, EntityId), State>();
 
     public static void Acquire()
     {
@@ -62,7 +62,7 @@ static class GreyBooleanLiveWatcher
             return;
         }
 
-        using var visitedScope = HashSetPool<int>.Get(out var visited);
+        using var visitedScope = HashSetPool<EntityId>.Get(out var visited);
         using var changedScope = ListPool<GreyPrimitive>.Get(out var changed);
         foreach (var t in Selection.transforms)
         {
@@ -88,10 +88,10 @@ static class GreyBooleanLiveWatcher
         }
     }
 
-    static void WatchPrimitive(GreyPrimitive prim, HashSet<int> visited, List<GreyPrimitive> changed)
+    static void WatchPrimitive(GreyPrimitive prim, HashSet<EntityId> visited, List<GreyPrimitive> changed)
     {
         // Non-primitive selections and temporarily missing Boolean inputs have nothing to watch.
-        if (prim == null || !visited.Add(prim.GetInstanceID())) return;
+        if (prim == null || !visited.Add(prim.GetEntityId())) return;
         if (prim.HasBooleanCuts)
         {
             using var operatorsScope = ListPool<GreyPrimitive>.Get(out var operators);
@@ -121,7 +121,7 @@ static class GreyBooleanLiveWatcher
             relativeTransform = RelativeTransform(prim.transform, owner),
             worldMetric = world.transpose * world,
         };
-        var key = (prim.GetInstanceID(), owner != null ? owner.GetInstanceID() : 0);
+        var key = (prim.GetEntityId(), owner != null ? owner.GetEntityId() : EntityId.None);
         if (!s_lastState.TryGetValue(key, out var previous))
         {
             s_lastState[key] = state;
@@ -167,7 +167,7 @@ static class GreyBooleanLiveWatcher
 
     static long GeometrySignature(GreyPrimitive prim, GreyPrimitive owner)
     {
-        long h = owner != null ? owner.GetInstanceID() : 0;
+        long h = owner != null ? owner.GetEntityId().GetHashCode() : 0;
         if (prim is Greybox gb)
         {
             var corners = gb.Corners;

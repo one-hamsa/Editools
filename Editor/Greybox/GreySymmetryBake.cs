@@ -213,7 +213,7 @@ static class GreySymmetryBake
 
         // An ancestor of a kept primitive, and of the handle, must stay active. A hidden primitive
         // among them loses its renderer and collider instead of its active state.
-        using var ancestorsScope = HashSetPool<int>.Get(out var keptAncestors);
+        using var ancestorsScope = HashSetPool<EntityId>.Get(out var keptAncestors);
         foreach (var source in sources)
             if (source.side == Side.Kept) AddAncestors(source.primitive.transform, rootTransform, keptAncestors);
         AddAncestors(handleTransform, rootTransform, keptAncestors);
@@ -229,7 +229,7 @@ static class GreySymmetryBake
             var source = sources[i];
             var primitive = source.primitive;
             Matrix4x4 local = toPlane * primitive.transform.localToWorldMatrix;
-            bool keepActive = keptAncestors.Contains(primitive.transform.GetInstanceID());
+            bool keepActive = keptAncestors.Contains(primitive.transform.GetEntityId());
             switch (source.side)
             {
                 case Side.Kept:
@@ -259,10 +259,10 @@ static class GreySymmetryBake
 
     // Adds the ancestors of a transform below the root. The walk also ends at the top of the
     // hierarchy, for a handle that was moved out of the symmetry object.
-    static void AddAncestors(Transform transform, Transform root, HashSet<int> ancestors)
+    static void AddAncestors(Transform transform, Transform root, HashSet<EntityId> ancestors)
     {
         for (var ancestor = transform.parent;
-             ancestor != null && ancestor != root && ancestors.Add(ancestor.GetInstanceID());
+             ancestor != null && ancestor != root && ancestors.Add(ancestor.GetEntityId());
              ancestor = ancestor.parent) { }
     }
 

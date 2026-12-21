@@ -13,7 +13,7 @@ using UnityEngine.Pool;
 /// </summary>
 static class GreySplineLinkWatcher
 {
-    static readonly Dictionary<int, Matrix4x4> s_lastMatrix = new Dictionary<int, Matrix4x4>();
+    static readonly Dictionary<EntityId, Matrix4x4> s_lastMatrix = new Dictionary<EntityId, Matrix4x4>();
     static bool s_ownsDeferredPersist;
 
     internal static void OnSelectionChanged()
@@ -66,12 +66,12 @@ static class GreySplineLinkWatcher
         using var linkedScope = ListPool<Greyroad>.Get(out var linked);
         using var pipesScope = ListPool<Greypipe>.Get(out var pipes);
         using var linkedPipesScope = ListPool<Greypipe>.Get(out var linkedPipes);
-        using var addedScope = HashSetPool<int>.Get(out var added);
+        using var addedScope = HashSetPool<EntityId>.Get(out var added);
         foreach (Transform t in selection)
         {
             if (t == null) continue; // Selection can contain objects deleted during the event.
             Matrix4x4 matrix = t.localToWorldMatrix;
-            int id = t.GetInstanceID();
+            EntityId id = t.GetEntityId();
             bool known = s_lastMatrix.TryGetValue(id, out Matrix4x4 previous);
             if (known && previous == matrix) continue;
             s_lastMatrix[id] = matrix;
@@ -97,9 +97,9 @@ static class GreySplineLinkWatcher
         }
     }
 
-    static void Add(GreyPrimitive primitive, List<GreyPrimitive> dependents, HashSet<int> added)
+    static void Add(GreyPrimitive primitive, List<GreyPrimitive> dependents, HashSet<EntityId> added)
     {
-        if (added.Add(primitive.GetInstanceID())) dependents.Add(primitive);
+        if (added.Add(primitive.GetEntityId())) dependents.Add(primitive);
     }
 
     static void FinishDeferredPersist()

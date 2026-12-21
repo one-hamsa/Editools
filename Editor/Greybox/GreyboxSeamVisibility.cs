@@ -129,16 +129,16 @@ static class GreyboxSeamVisibility
             {
                 case ObjectChangeKind.CreateGameObjectHierarchy:
                     stream.GetCreateGameObjectHierarchyEvent(i, out var created);
-                    createdRoots.Add(EditorUtility.EntityIdToObject(created.instanceId) as GameObject);
+                    createdRoots.Add(EditorUtility.EntityIdToObject(created.entityId) as GameObject);
                     break;
                 case ObjectChangeKind.ChangeGameObjectStructure:
                     stream.GetChangeGameObjectStructureEvent(i, out var structure);
-                    RegisterRoot(EditorUtility.EntityIdToObject(structure.instanceId) as GameObject);
+                    RegisterRoot(EditorUtility.EntityIdToObject(structure.entityId) as GameObject);
                     break;
                 case ObjectChangeKind.ChangeGameObjectOrComponentProperties:
                     stream.GetChangeGameObjectOrComponentPropertiesEvent(i, out var properties);
-                    Register(EditorUtility.EntityIdToObject(properties.instanceId) as Greybox);
-                    GreyPrimitiveManagerEditor.Register(EditorUtility.EntityIdToObject(properties.instanceId) as GreyPrimitiveManager);
+                    Register(EditorUtility.EntityIdToObject(properties.entityId) as Greybox);
+                    GreyPrimitiveManagerEditor.Register(EditorUtility.EntityIdToObject(properties.entityId) as GreyPrimitiveManager);
                     break;
             }
         }

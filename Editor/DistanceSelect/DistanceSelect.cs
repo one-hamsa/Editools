@@ -83,7 +83,7 @@ static class DistanceSelect
     // Current search: the objects it started from, how many non-aggregate intervals it has grown,
     // and the selection it produced (any other selection starts a new search).
     static readonly List<GameObject> s_origins = new List<GameObject>(8);
-    static readonly HashSet<int> s_resultSelection = new HashSet<int>();
+    static readonly HashSet<EntityId> s_resultSelection = new HashSet<EntityId>();
     static int s_step;
 
     internal static string Status { get; private set; } = "";
@@ -145,9 +145,9 @@ static class DistanceSelect
             sources = s_origins;
         }
 
-        using var __ = HashSetPool<int>.Get(out var selectedIds);
+        using var __ = HashSetPool<EntityId>.Get(out var selectedIds);
         foreach (var go in selected)
-            selectedIds.Add(go.GetInstanceID());
+            selectedIds.Add(go.GetEntityId());
 
         using var ___ = ListPool<GameObject>.Get(out var found);
         FindWithin(sources, selectedIds, distance, found);
@@ -161,7 +161,7 @@ static class DistanceSelect
         {
             var target = entirePrefabs ? GetEnclosingPrefabRoot(go, sources) : go;
             // Several found objects can resolve to the same prefab root.
-            if (selectedIds.Add(target.GetInstanceID()))
+            if (selectedIds.Add(target.GetEntityId()))
             {
                 newSelection.Add(target);
                 added++;
@@ -171,7 +171,7 @@ static class DistanceSelect
 
         s_resultSelection.Clear();
         foreach (var obj in newSelection)
-            s_resultSelection.Add(obj.GetInstanceID());
+            s_resultSelection.Add(obj.GetEntityId());
 
         Status = Aggregate
             ? string.Format("Added {0} within {1:0.###} of the selection.", added, distance)
@@ -206,9 +206,9 @@ static class DistanceSelect
     internal static bool IsSearchCurrent()
     {
         if (s_origins.Count == 0) return false;
-        var ids = Selection.instanceIDs;
+        var ids = Selection.entityIds;
         if (ids.Length != s_resultSelection.Count) return false;
-        foreach (int id in ids)
+        foreach (EntityId id in ids)
         {
             if (!s_resultSelection.Contains(id)) return false;
         }
@@ -251,13 +251,13 @@ static class DistanceSelect
 
     // ─── Search ─────────────────────────────────────────────────
 
-    static void FindWithin(List<GameObject> sources, HashSet<int> excludedIds, float distance, List<GameObject> found)
+    static void FindWithin(List<GameObject> sources, HashSet<EntityId> excludedIds, float distance, List<GameObject> found)
     {
         DistanceMode from = From;
         DistanceMode to = To;
         float sqrDistance = distance * distance;
 
-        using var _ = DictionaryPool<int, Shape>.Get(out var shapes);
+        using var _ = DictionaryPool<(EntityId, DistanceMode), Shape>.Get(out var shapes);
         using var __ = ListPool<Shape>.Get(out var sourceShapes);
         foreach (var go in sources)
         {
@@ -275,7 +275,7 @@ static class DistanceSelect
 
         foreach (var go in candidates)
         {
-            if (excludedIds.Contains(go.GetInstanceID())) continue;
+            if (excludedIds.Contains(go.GetEntityId())) continue;
             if (!Shape.TryGetBounds(go, to, out var candidateBounds)) continue;
 
             Shape candidate = null;
@@ -336,9 +336,9 @@ static class DistanceSelect
         static Mesh s_bakedMesh;
 
         /// <summary>Builds the shape, cached per GameObject and mode. Null when the GameObject lacks the data (no renderer / no mesh).</summary>
-        public static Shape Create(GameObject go, DistanceMode mode, Dictionary<int, Shape> cache)
+        public static Shape Create(GameObject go, DistanceMode mode, Dictionary<(EntityId, DistanceMode), Shape> cache)
         {
-            int key = go.GetInstanceID() * 3 + (int)mode;
+            var key = (go.GetEntityId(), mode);
             if (cache.TryGetValue(key, out var cached)) return cached;
 
             Shape shape = null;

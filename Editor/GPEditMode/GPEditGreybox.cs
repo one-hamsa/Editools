@@ -803,15 +803,15 @@ static partial class GPEdit
 
     static void FinishGreyboxExtrusions(List<GameObject> created)
     {
-        using var recenteredScope = HashSetPool<int>.Get(out var recentered);
-        using var organizedScope = HashSetPool<int>.Get(out var organized);
+        using var recenteredScope = HashSetPool<EntityId>.Get(out var recentered);
+        using var organizedScope = HashSetPool<EntityId>.Get(out var organized);
         foreach (var extrusion in s_gbExtrusions)
         {
             // An undo during the drag can delete an extruded box.
             if (extrusion.created == null) continue;
             if (GreyPrimitiveSettings.AutoUpdatePivot)
             {
-                if (recentered.Add(extrusion.source.GetInstanceID())) GreyPrimitiveEditor.RecenterGreyboxPivot(extrusion.source);
+                if (recentered.Add(extrusion.source.GetEntityId())) GreyPrimitiveEditor.RecenterGreyboxPivot(extrusion.source);
                 GreyPrimitiveEditor.RecenterGreyboxPivot(extrusion.created);
                 if (extrusion.mirror != null) GreyPrimitiveEditor.RecenterGreyboxPivot(extrusion.mirror);
             }
@@ -819,7 +819,7 @@ static partial class GPEdit
             {
                 KeepSplitInBoolean(extrusion.source, extrusion.created);
                 if (extrusion.mirror != null) KeepSplitInBoolean(extrusion.source, extrusion.mirror);
-                if (organized.Add(extrusion.source.GetInstanceID()))
+                if (organized.Add(extrusion.source.GetEntityId()))
                 {
                     GreyboxLinkHierarchy.Organize(extrusion.source, "Greybox Extrude");
                     GreyBooleanOrchestrator.ReBakeFrom(extrusion.source);

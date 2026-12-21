@@ -48,7 +48,7 @@ public static class SceneCameraUndo
         public double      lastMoveTime;
     }
 
-    private static readonly Dictionary<int, ViewHistory> s_histories = new Dictionary<int, ViewHistory>();
+    private static readonly Dictionary<EntityId, ViewHistory> s_histories = new Dictionary<EntityId, ViewHistory>();
 
     private const int    k_maxHistory     = 32;
     private const double k_settleDelay    = 0.15;
@@ -82,7 +82,7 @@ public static class SceneCameraUndo
 
     private static ViewHistory GetHistory(SceneView view)
     {
-        int id = view.GetInstanceID();
+        EntityId id = view.GetEntityId();
         if (!s_histories.TryGetValue(id, out var history))
         {
             history = new ViewHistory();

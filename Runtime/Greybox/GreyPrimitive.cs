@@ -652,17 +652,17 @@ public abstract partial class GreyPrimitive : MonoBehaviour
 
     void EnsureMesh()
     {
-        if (_mesh != null && (!string.IsNullOrEmpty(_meshOwnerGuid) || _meshOwnerId == GetInstanceID()))
+        if (_mesh != null && (!string.IsNullOrEmpty(_meshOwnerGuid) || _meshOwnerId == GetEntityId().GetHashCode()))
             return;
         _mesh = new Mesh { name = $"{GetType().Name} Mesh" };
-        _meshOwnerId = GetInstanceID();
+        _meshOwnerId = GetEntityId().GetHashCode();
     }
 
     void EnsureColliderMesh()
     {
-        if (_colliderMesh != null && (!string.IsNullOrEmpty(_meshOwnerGuid) || _colliderMeshOwnerId == GetInstanceID()))
+        if (_colliderMesh != null && (!string.IsNullOrEmpty(_meshOwnerGuid) || _colliderMeshOwnerId == GetEntityId().GetHashCode()))
             return;
         _colliderMesh = new Mesh { name = $"{GetType().Name} Collider" };
-        _colliderMeshOwnerId = GetInstanceID();
+        _colliderMeshOwnerId = GetEntityId().GetHashCode();
     }
 }

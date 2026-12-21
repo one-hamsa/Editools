@@ -67,11 +67,11 @@ static class SceneViewVertexCounter
         public int lodMask;
     }
 
-    static readonly Dictionary<int, ViewState> s_perView = new Dictionary<int, ViewState>();
+    static readonly Dictionary<EntityId, ViewState> s_perView = new Dictionary<EntityId, ViewState>();
     static readonly List<Renderer> s_renderers = new List<Renderer>(1024);
     static readonly List<LodGroupEntry> s_lodGroups = new List<LodGroupEntry>(64);
     // Renderer instance ID -> the LODGroup it belongs to and the LOD levels it appears in.
-    static readonly Dictionary<int, LodMembership> s_lodMembership = new Dictionary<int, LodMembership>(256);
+    static readonly Dictionary<EntityId, LodMembership> s_lodMembership = new Dictionary<EntityId, LodMembership>(256);
     static readonly List<int> s_activeLods = new List<int>(64);
     static readonly List<Material> s_materials = new List<Material>(8);
     static readonly Plane[] s_frustumPlanes = new Plane[6];
@@ -203,7 +203,7 @@ static class SceneViewVertexCounter
 
     static ViewState GetState(SceneView sceneView)
     {
-        int id = sceneView.GetInstanceID();
+        EntityId id = sceneView.GetEntityId();
         if (!s_perView.TryGetValue(id, out var state))
         {
             state = new ViewState();
@@ -251,13 +251,13 @@ static class SceneViewVertexCounter
             s_activeLods.Add(filters ? GetActiveLodIndex(entry, cam) : k_LodFilterOff);
         }
 
-        using var _ = HashSetPool<int>.Get(out var selectedIds);
+        using var _ = HashSetPool<EntityId>.Get(out var selectedIds);
         using var __ = ListPool<Renderer>.Get(out var childRenderers);
         foreach (Transform t in Selection.transforms)
         {
             t.GetComponentsInChildren(false, childRenderers);
             foreach (var r in childRenderers)
-                selectedIds.Add(r.GetInstanceID());
+                selectedIds.Add(r.GetEntityId());
         }
 
         var visibility = SceneVisibilityManager.instance;
@@ -273,7 +273,7 @@ static class SceneViewVertexCounter
             if (count == 0) continue;
 
             total += count;
-            if (selectedIds.Contains(r.GetInstanceID()))
+            if (selectedIds.Contains(r.GetEntityId()))
                 selected += count;
             if (!visibility.IsHidden(r.gameObject) && GeometryUtility.TestPlanesAABB(s_frustumPlanes, r.bounds))
                 view += count;
@@ -285,7 +285,7 @@ static class SceneViewVertexCounter
         if (!r.enabled || r.forceRenderingOff || !r.gameObject.activeInHierarchy) return false;
         if (r.shadowCastingMode == ShadowCastingMode.ShadowsOnly) return false;
 
-        if (!s_lodMembership.TryGetValue(r.GetInstanceID(), out var membership)) return true;
+        if (!s_lodMembership.TryGetValue(r.GetEntityId(), out var membership)) return true;
         int activeLod = s_activeLods[membership.groupIndex];
         if (activeLod == k_LodFilterOff) return true;
         return activeLod >= 0 && (membership.lodMask & (1 << activeLod)) != 0;
@@ -388,7 +388,7 @@ static class SceneViewVertexCounter
             {
                 // Empty slots in the LOD renderer list are allowed.
                 if (r == null) continue;
-                int id = r.GetInstanceID();
+                EntityId id = r.GetEntityId();
                 s_lodMembership.TryGetValue(id, out var membership);
                 membership.groupIndex = groupIndex;
                 membership.lodMask |= 1 << lodIndex;

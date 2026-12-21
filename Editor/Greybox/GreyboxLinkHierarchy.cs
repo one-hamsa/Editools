@@ -9,15 +9,15 @@ static class GreyboxLinkHierarchy
 {
     internal static void Collect(Greybox seed, List<Greybox> boxes)
     {
-        using var visitedScope = HashSetPool<int>.Get(out var visited);
-        foreach (var box in boxes) visited.Add(box.GetInstanceID());
-        if (visited.Add(seed.GetInstanceID())) boxes.Add(seed);
+        using var visitedScope = HashSetPool<EntityId>.Get(out var visited);
+        foreach (var box in boxes) visited.Add(box.GetEntityId());
+        if (visited.Add(seed.GetEntityId())) boxes.Add(seed);
         using var seamsScope = ListPool<Greybox.Seam>.Get(out var seams);
         for (int i = 0; i < boxes.Count; i++)
         {
             boxes[i].GetSeams(seams);
             foreach (var seam in seams)
-                if (visited.Add(seam.other.GetInstanceID())) boxes.Add(seam.other);
+                if (visited.Add(seam.other.GetEntityId())) boxes.Add(seam.other);
         }
     }
 
@@ -135,7 +135,7 @@ static class GreyboxLinkHierarchy
         {
             if (!Reusable(folder, boxes)) continue;
             if (destination == null || Depth(folder) < Depth(destination)
-                || (Depth(folder) == Depth(destination) && folder.GetInstanceID() < destination.GetInstanceID()))
+                || (Depth(folder) == Depth(destination) && folder.GetEntityId() < destination.GetEntityId()))
                 destination = folder;
         }
         return destination;
@@ -344,14 +344,14 @@ static class GreyboxLinkHierarchy
         for (int i = 0; i < folders.Count; i++) CollectNestedFolders(folders[i], previousGroup, folders);
         var formerGroup = FindDestination(previousGroup);
         Transform releasedParent = PlainFolder(formerGroup) ? formerGroup.parent : previousParent;
-        using var visitedScope = HashSetPool<int>.Get(out var visited);
+        using var visitedScope = HashSetPool<EntityId>.Get(out var visited);
         using var componentScope = ListPool<Greybox>.Get(out var component);
         foreach (var box in previousGroup)
         {
-            if (!visited.Add(box.GetInstanceID())) continue;
+            if (!visited.Add(box.GetEntityId())) continue;
             component.Clear();
             Collect(box, component);
-            foreach (var member in component) visited.Add(member.GetInstanceID());
+            foreach (var member in component) visited.Add(member.GetEntityId());
             if (component.Count > 1) Organize(box, label);
             else if (PlainFolder(formerGroup) && folders.Contains(box.transform.parent)
                 && CanPreserveAttachments(box, releasedParent, component))

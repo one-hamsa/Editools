@@ -16,12 +16,12 @@ public abstract partial class GreyPrimitive
         if (!CanWriteLiveInto(_mesh, _meshOwnerId, containerPath))
         {
             _mesh = new Mesh { name = $"{GetType().Name} Mesh" };
-            _meshOwnerId = GetInstanceID();
+            _meshOwnerId = GetEntityId().GetHashCode();
         }
         if (UsesColliderMesh && !CanWriteLiveInto(_colliderMesh, _colliderMeshOwnerId, containerPath))
         {
             _colliderMesh = new Mesh { name = $"{GetType().Name} Collider" };
-            _colliderMeshOwnerId = GetInstanceID();
+            _colliderMeshOwnerId = GetEntityId().GetHashCode();
         }
     }
 
@@ -52,7 +52,7 @@ public abstract partial class GreyPrimitive
     /// </summary>
     bool OwnsSceneEmbeddedMesh(Mesh mesh, int ownerId)
     {
-        if (ownerId == GetInstanceID()) return true;
+        if (ownerId == GetEntityId().GetHashCode()) return true;
         if (ReferenceEquals(mesh, _ownedMesh) || ReferenceEquals(mesh, _ownedColliderMesh)) return true;
         if (IsReferencedByOtherPrimitive(mesh)) return false;
 
@@ -93,14 +93,14 @@ public abstract partial class GreyPrimitive
     public static void SplitSharedSceneEmbeddedMeshes(List<GreyPrimitive> created)
     {
         if (created.Count == 0) return;
-        using var createdScope = UnityEngine.Pool.HashSetPool<int>.Get(out var createdIds);
-        using var sharedScope = UnityEngine.Pool.HashSetPool<int>.Get(out var sharedMeshIds);
-        foreach (var primitive in created) createdIds.Add(primitive.GetInstanceID());
+        using var createdScope = UnityEngine.Pool.HashSetPool<EntityId>.Get(out var createdIds);
+        using var sharedScope = UnityEngine.Pool.HashSetPool<EntityId>.Get(out var sharedMeshIds);
+        foreach (var primitive in created) createdIds.Add(primitive.GetEntityId());
         foreach (var other in LoadedPrimitives(created[0].gameObject))
         {
-            if (createdIds.Contains(other.GetInstanceID())) continue;
-            if (other._mesh != null) sharedMeshIds.Add(other._mesh.GetInstanceID());
-            if (other._colliderMesh != null) sharedMeshIds.Add(other._colliderMesh.GetInstanceID());
+            if (createdIds.Contains(other.GetEntityId())) continue;
+            if (other._mesh != null) sharedMeshIds.Add(other._mesh.GetEntityId());
+            if (other._colliderMesh != null) sharedMeshIds.Add(other._colliderMesh.GetEntityId());
         }
         foreach (var primitive in created)
         {
@@ -114,8 +114,8 @@ public abstract partial class GreyPrimitive
         }
     }
 
-    static bool IsSharedSceneEmbeddedMesh(Mesh mesh, HashSet<int> sharedMeshIds) =>
-        mesh != null && !AssetDatabase.Contains(mesh) && sharedMeshIds.Contains(mesh.GetInstanceID());
+    static bool IsSharedSceneEmbeddedMesh(Mesh mesh, HashSet<EntityId> sharedMeshIds) =>
+        mesh != null && !AssetDatabase.Contains(mesh) && sharedMeshIds.Contains(mesh.GetEntityId());
 
     // ─── Mesh persistence (editor) ───────────────────────────────
 
@@ -147,7 +147,7 @@ public abstract partial class GreyPrimitive
             if (detach || _mesh == null || !OwnsSceneEmbeddedMesh(_mesh, _meshOwnerId))
             {
                 _mesh = new Mesh { name = $"{GetType().Name} Mesh" };
-                _meshOwnerId = GetInstanceID();
+                _meshOwnerId = GetEntityId().GetHashCode();
             }
             if (UsesColliderMesh)
             {
@@ -155,7 +155,7 @@ public abstract partial class GreyPrimitive
                 if (detachCollider || _colliderMesh == null || !OwnsSceneEmbeddedMesh(_colliderMesh, _colliderMeshOwnerId))
                 {
                     _colliderMesh = new Mesh { name = $"{GetType().Name} Collider" };
-                    _colliderMeshOwnerId = GetInstanceID();
+                    _colliderMeshOwnerId = GetEntityId().GetHashCode();
                 }
             }
             _meshOwnerGuid = string.Empty;

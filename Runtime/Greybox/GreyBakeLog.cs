@@ -18,7 +18,7 @@ public static class GreyBakeLog
     }
 
     static readonly List<Entry> s_entries = new List<Entry>(16);
-    static readonly Dictionary<int, int> s_entryOfPrimitive = new Dictionary<int, int>(16);
+    static readonly Dictionary<EntityId, int> s_entryOfPrimitive = new Dictionary<EntityId, int>(16);
     static bool s_scheduled;
 
     public static bool Enabled { get; set; }
@@ -26,7 +26,7 @@ public static class GreyBakeLog
     internal static void Record(GreyPrimitive primitive, bool draft, bool persisted)
     {
         if (!Enabled) return;
-        int id = primitive.GetInstanceID();
+        EntityId id = primitive.GetEntityId();
         if (!s_entryOfPrimitive.TryGetValue(id, out int index))
         {
             index = s_entries.Count;

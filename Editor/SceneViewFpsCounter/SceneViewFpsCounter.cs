@@ -51,7 +51,7 @@ static class SceneViewFpsCounter
         public bool filled;
     }
 
-    static readonly Dictionary<int, FrameData> s_perView = new Dictionary<int, FrameData>();
+    static readonly Dictionary<EntityId, FrameData> s_perView = new Dictionary<EntityId, FrameData>();
 
     static GUIStyle s_style;
 
@@ -59,7 +59,7 @@ static class SceneViewFpsCounter
     {
         if (Event.current.type != EventType.Repaint) return;
 
-        int id = sceneView.GetInstanceID();
+        EntityId id = sceneView.GetEntityId();
         double now = EditorApplication.timeSinceStartup;
 
         if (!s_perView.TryGetValue(id, out var data))
