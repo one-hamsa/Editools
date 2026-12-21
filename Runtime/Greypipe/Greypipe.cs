@@ -417,7 +417,7 @@ public partial class Greypipe : GreyPrimitive, IGreyGapPath
         if (_vertices.Count < 2) return;
 
         using var piecesScope = ListPool<Shape>.Get(out var pieces);
-        BuildPieces(ComputeEffectiveDensity(), pieces);
+        BuildPieces(ComputeSourceDensity(), pieces);
         using var vertsScope = ListPool<Vector3>.Get(out var verts);
         using var normalsScope = ListPool<Vector3>.Get(out var normals);
         using var uvsScope = ListPool<Vector2>.Get(out var uvs);

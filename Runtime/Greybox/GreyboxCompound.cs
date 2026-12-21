@@ -24,6 +24,35 @@ public class GreyboxCompound : GreyPrimitive
     protected override void GenerateMesh(Mesh mesh)
     {
         var pieces = new List<CombineInstance>();
+#if UNITY_EDITOR
+        // Compound inputs can have disabled renderers and no LOD group of their own.
+        if (BakingLod is { } level)
+        {
+            try
+            {
+                foreach (var part in _parts)
+                {
+                    if (part == null) continue;
+                    if (GreyGeometry.Contains(part, this))
+                    {
+                        Debug.LogError($"[Greybox] Cannot bake Auto LOD on '{name}'. Its parts contain a cycle.", this);
+                        mesh.Clear();
+                        return;
+                    }
+                    var lower = new Mesh();
+                    pieces.Add(new CombineInstance { mesh = lower,
+                        transform = transform.worldToLocalMatrix * part.transform.localToWorldMatrix });
+                    part.GenerateLodMesh(lower, level);
+                }
+                Combine(mesh, pieces);
+            }
+            finally
+            {
+                foreach (var piece in pieces) DestroyImmediate(piece.mesh);
+            }
+            return;
+        }
+#endif
         foreach (var part in _parts)
         {
             // Deleted pieces no longer contribute to the input.
@@ -34,6 +63,11 @@ public class GreyboxCompound : GreyPrimitive
             pieces.Add(new CombineInstance { mesh = source,
                 transform = transform.worldToLocalMatrix * part.transform.localToWorldMatrix });
         }
+        Combine(mesh, pieces);
+    }
+
+    static void Combine(Mesh mesh, List<CombineInstance> pieces)
+    {
         mesh.Clear();
         mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
         mesh.CombineMeshes(pieces.ToArray(), true, true);

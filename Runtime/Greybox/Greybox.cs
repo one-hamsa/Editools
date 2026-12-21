@@ -520,6 +520,9 @@ public class Greybox : GreyPrimitive
         if (writeUvs) mesh.uv = uvs;
         mesh.triangles = tris;
 
+#if UNITY_EDITOR
+        if (BakingLod.HasValue) return;
+#endif
         _builtInputSignature = ComputeMeshInputSignature();
         _hasBuiltInputSignature = true;
     }

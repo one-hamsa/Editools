@@ -586,6 +586,9 @@ public partial class Greypipe
         var samples = new List<SplineSample>(segCount * 8 + 1);
         Matrix4x4 toWorld = transform.localToWorldMatrix;
         float lengthMultiplier = Mathf.Max(0.1f, _lengthSubdivMultiplier) * GetManagerLengthMultiplier();
+#if UNITY_EDITOR
+        if (BakingLod is { } level) lengthMultiplier *= level.PipeLength;
+#endif
         float stepsPerUnit = density * lengthMultiplier;
         float stepsPerDegree = lengthMultiplier / k_DegreesPerRingStep;
         // Cumulative ring steps from the segment's start to each sample of its Bezier parameter: length
@@ -659,10 +662,17 @@ public partial class Greypipe
 
         float arcFraction = EffectiveArcSweepDegrees / 360f;
         float girthMultiplier = Mathf.Max(0.1f, _girthSubdivMultiplier) * GetManagerGirthMultiplier();
+        int minSides = arcFraction >= 1f ? 3 : 1;
+#if UNITY_EDITOR
+        if (BakingLod is { } level)
+        {
+            girthMultiplier *= level.PipeGirth;
+            // A side spanning 180 degrees or more collapses or reverses the cap triangles.
+            if (arcFraction >= 0.5f) minSides = Mathf.Max(2, minSides);
+        }
+#endif
         int bySurface = Segments(2f * Mathf.PI * worldGirth * arcFraction, density * girthMultiplier);
         int byRoundness = Mathf.RoundToInt(RoundnessSides(worldGirth) * arcFraction * girthMultiplier);
-        // A closed tube needs three sides to enclose anything; an open arc is fine as one strip.
-        int minSides = arcFraction >= 1f ? 3 : 1;
         return Mathf.Max(minSides, bySurface, byRoundness);
     }
 
@@ -680,13 +690,13 @@ public partial class Greypipe
 
     float GetManagerLengthMultiplier()
     {
-        var manager = GetComponentInParent<GreyPrimitiveManager>();
+        var manager = GetComponentInParent<GreyPrimitiveManager>(includeInactive: true);
         return manager != null ? manager.GreypipeLengthSubdivMultiplier : 1f;
     }
 
     float GetManagerGirthMultiplier()
     {
-        var manager = GetComponentInParent<GreyPrimitiveManager>();
+        var manager = GetComponentInParent<GreyPrimitiveManager>(includeInactive: true);
         return manager != null ? manager.GreypipeGirthSubdivMultiplier : 1f;
     }
 

@@ -29,7 +29,7 @@ public partial class Greyroad
     internal override void AddSolidPatches(Matrix4x4 toRegion, List<Bounds> regions, bool draft, float ringSpacing,
         List<CsgSourcePatch> inside, List<CsgSourcePatch> outside)
     {
-        float density = ComputeEffectiveDensity();
+        float density = ComputeSourceDensity();
         RingFrame[] whole = BuildMeshFrames(density, draft, ringSpacing);
         // Legitimate filter: a road without a path (a ledge whose source has none) has no solid.
         if (whole.Length < 2) return;
@@ -136,7 +136,7 @@ public partial class Greyroad
     internal override bool TryGetSolidBounds(Matrix4x4 toSpace, out Bounds bounds)
     {
         bounds = default;
-        RingFrame[] frames = BuildMeshFrames(ComputeEffectiveDensity());
+        RingFrame[] frames = BuildMeshFrames(ComputeSourceDensity());
         if (frames.Length < 2) return false;
         for (int i = 0; i < frames.Length; i++)
         {

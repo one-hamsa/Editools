@@ -343,6 +343,7 @@ public class GreyPrimitiveEditor : Editor
         for (int i = 0; i < parent.childCount; i++)
         {
             var child = parent.GetChild(i);
+            if (GreyPrimitive.IsGeneratedLodChild(child)) continue;
             Undo.RecordObject(child, undoName);
             poses.Add((child, new Pose(child.position, child.rotation)));
         }

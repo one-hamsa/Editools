@@ -6,6 +6,25 @@ using UnityEditor.SceneManagement;
 
 public abstract partial class GreyPrimitive
 {
+    [SerializeField, HideInInspector, Tooltip("The LOD group owned by Auto LOD. Authored groups are left alone.")]
+    LODGroup _generatedLodGroup;
+    [SerializeField, HideInInspector, Tooltip("Settings of the last automatic LOD bake, including bakes with no simpler mesh.")]
+    int _lodBakeSignature;
+
+    public LODGroup GeneratedLodGroup { get => _generatedLodGroup; set => _generatedLodGroup = value; }
+    public int LodBakeSignature { get => _lodBakeSignature; set => _lodBakeSignature = value; }
+
+    public const string LodChildPrefix = "Grey Auto LOD ";
+
+    /// <summary>Scene geometry tools should sample the original renderer only.</summary>
+    public static bool IsGeneratedLodChild(Transform child)
+    {
+        return (child.gameObject.hideFlags & HideFlags.HideInHierarchy) != 0
+            && child.name.StartsWith(LodChildPrefix, System.StringComparison.Ordinal)
+            && child.TryGetComponent<MeshFilter>(out var filter)
+            && (filter.hideFlags & HideFlags.HideInInspector) != 0;
+    }
+
     /// <summary>Ensures live mesh objects exist to write geometry into, with no AssetDatabase work —
     /// existing meshes this bake may write into are reused as-is and only their contents are
     /// regenerated; anything else is split off first. Used while a drag is deferred; the real bake
@@ -206,7 +225,7 @@ public abstract partial class GreyPrimitive
     /// design (scene-embedded mesh, referenced through instance overrides), never a write into the
     /// shared prefab.
     /// </summary>
-    string GetContainingPrefabPath()
+    public string GetContainingPrefabPath()
     {
         var stage = PrefabStageUtility.GetPrefabStage(gameObject);
         if (stage != null) return stage.assetPath;
@@ -320,7 +339,8 @@ public abstract partial class GreyPrimitive
     // Serialized fields that bind this primitive to its baked meshes. A local bake on a prefab
     // instance overrides exactly these; none of them is a geometry parameter.
     static readonly string[] s_meshBindingFields =
-        { nameof(_mesh), nameof(_colliderMesh), nameof(_meshOwnerId), nameof(_colliderMeshOwnerId), nameof(_meshOwnerGuid) };
+        { nameof(_mesh), nameof(_colliderMesh), nameof(_meshOwnerId), nameof(_colliderMeshOwnerId), nameof(_meshOwnerGuid),
+            nameof(_lodBakeSignature) };
 
     /// <summary>
     /// Makes this prefab instance show the prefab's bake again when its local bake no longer differs
@@ -344,6 +364,14 @@ public abstract partial class GreyPrimitive
         foreach (var field in s_meshBindingFields)
             RevertPropertyOverride(serialized.FindProperty(field));
         RevertMeshOverride(GetComponent<MeshFilter>());
+        if (_generatedLodGroup != null)
+            foreach (Transform child in transform)
+            {
+                if (!IsGeneratedLodChild(child)) continue;
+                var filter = child.GetComponent<MeshFilter>();
+                var original = PrefabUtility.GetCorrespondingObjectFromSource(filter);
+                if (original != null && original.sharedMesh != null) RevertMeshOverride(filter);
+            }
         // Legitimate filter: the MeshCollider is optional on every grey type.
         if (TryGetComponent<MeshCollider>(out var mc)) RevertMeshOverride(mc);
         return true;

@@ -92,3 +92,28 @@ After any rebuild of a primitive, the Booleans and linked groups built from it r
 30. Drags (part A, lines 1-7) once more: box face, edge, corner and extrude, spline vertex and
     handle, ledge edge, create ledge. Hold and release Shift, Ctrl and Alt during each. The
     event handling of these three drags now runs through one function.
+
+## F. Auto LOD
+
+Run `GreyLodTests` with [RunScript.cs](EditMode/RunScript.cs) and empty arguments in Edit Mode.
+For the manual checks, use a test scene with a static Greybox, a Greypipe and a Greyroad.
+Set Auto LOD to Override on their manager. Set the minimum triangle count to zero.
+Add two levels with subdivision multipliers of 0.5 and 0.25. Use dense enough source meshes
+for both levels to reduce the triangle count.
+
+31. Move the Scene camera through both transitions. Each primitive switches independently.
+    The last level stays visible. Collision stays fixed.
+32. Drag a face or a spline handle. Release it and save immediately. Reopen the scene.
+    All levels match the edited shape. Save again and check for duplicate meshes.
+33. Add a nested manager. Select Override and clear its levels. Only that branch loses its
+    generated LODs. Undo and redo. Switch to Inherit and back to Override. The list stays empty.
+    Copy from Parent restores the levels. Edit the parent and check the difference indicator.
+34. Duplicate an eligible object. Edit its copy and recenter its pivot. All levels align and
+    the original stays unchanged. Move the copy outside the manager and check for stale LODs.
+35. Cut a primitive with another primitive. The Operator stays hidden at every distance.
+    Explode the Boolean. No extra geometry remains at the old position.
+36. Create a prefab from the manager hierarchy. Edit a primitive on one instance.
+    The second instance keeps its meshes. Apply All and reopen the prefab.
+    Both instances now use the prefab meshes at every level.
+37. On a prefab instance, clear an overriding manager's list. Check that only LOD0
+    renders. Restore inheritance and check that the lower levels return.

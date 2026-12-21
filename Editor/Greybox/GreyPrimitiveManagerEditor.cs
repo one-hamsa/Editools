@@ -19,6 +19,13 @@ public class GreyPrimitiveManagerEditor : Editor
         "under other managers. Each primitive uses its own manager's settings. Boolean Results re-bake " +
         "after their inputs.");
 
+    static readonly string[] s_lodModes = { "Inherit", "Override" };
+    static readonly GUIContent s_copyLodLabel = new GUIContent("Copy from Parent",
+        "Replace local levels and the triangle threshold with the effective parent settings.");
+    static readonly GUIContent s_screenHeightLabel = new GUIContent("Screen Height (%)",
+        "Switch to this level below this percentage of screen height. Unity applies the Quality Settings LOD bias.");
+    const float k_MinHeight = 0.001f;
+
     int[] _lastSignatures;
     static readonly Dictionary<int, GreyPrimitiveManager> s_managers = new Dictionary<int, GreyPrimitiveManager>();
     static readonly Dictionary<int, GreyPrimitiveManager> s_primaries = new Dictionary<int, GreyPrimitiveManager>();
@@ -116,9 +123,122 @@ public class GreyPrimitiveManagerEditor : Editor
                 }
         }
 
+        DrawAutoLod();
+
         EditorGUILayout.Space();
         if (GUILayout.Button(s_rebuildAllLabel))
             RebuildAllLoadedPrimitives(((GreyPrimitiveManager)target).gameObject);
+    }
+
+    void DrawAutoLod()
+    {
+        EditorGUILayout.Space();
+        EditorGUILayout.LabelField("Auto LOD", EditorStyles.boldLabel);
+        if (targets.Length != 1)
+        {
+            EditorGUILayout.HelpBox("Select one manager to edit Auto LOD settings.", MessageType.Info);
+            return;
+        }
+
+        var manager = (GreyPrimitiveManager)target;
+        var parent = GreyPrimitiveManager.ResolveLodSettings(manager.transform.parent);
+        bool local = manager.OverrideLod;
+        bool nextLocal;
+        bool copy = false;
+        using (new EditorGUILayout.HorizontalScope())
+        {
+            nextLocal = EditorGUILayout.Popup("Mode", local ? 1 : 0, s_lodModes) == 1;
+            if (local && parent != null) copy = GUILayout.Button(s_copyLodLabel, GUILayout.ExpandWidth(false));
+        }
+        if (copy || nextLocal != local)
+        {
+            Undo.RecordObject(manager, copy ? "Copy Auto LOD from Parent" : "Set Auto LOD Mode");
+            if (copy) manager.CopyLodFromParent();
+            else manager.OverrideLod = nextLocal;
+            PrefabUtility.RecordPrefabInstancePropertyModifications(manager);
+            serializedObject.Update();
+            GreyPrimitiveLodBaker.ScheduleHierarchy(manager.gameObject);
+            GUIUtility.ExitGUI();
+        }
+
+        if (parent != null)
+        {
+            string label = !local ? "Inherited from" :
+                manager.ComputeLodSignature() == parent.ComputeLodSignature() ? "Matches" : "Differs from";
+            using (new EditorGUI.DisabledScope(true))
+                EditorGUILayout.ObjectField(label, parent, typeof(GreyPrimitiveManager), true);
+        }
+        else if (!local)
+        {
+            EditorGUILayout.HelpBox("No inherited LODs. Select Override to add levels.", MessageType.Info);
+            return;
+        }
+
+        using var inherited = local ? null : new SerializedObject(parent);
+        using (new EditorGUI.DisabledScope(!local))
+            DrawLodLevels(inherited ?? serializedObject, local);
+        if (local && serializedObject.ApplyModifiedProperties())
+            GreyPrimitiveLodBaker.ScheduleHierarchy(manager.gameObject);
+    }
+
+    static void DrawLodLevels(SerializedObject settings, bool editable)
+    {
+        EditorGUILayout.PropertyField(settings.FindProperty("_minLodTriangles"), new GUIContent("Min LOD0 Triangles"));
+        var levels = settings.FindProperty("_lodLevels");
+        int count = levels.arraySize;
+        if (count == 0)
+            EditorGUILayout.HelpBox("Auto LOD is off. Only the original mesh is used.", MessageType.Info);
+
+        float previousHeight = 1f + k_MinHeight;
+        float previousScale = 1f;
+        for (int i = 0; i < count; i++)
+        {
+            var level = levels.GetArrayElementAtIndex(i);
+            using var box = new EditorGUILayout.VerticalScope(EditorStyles.helpBox);
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                EditorGUILayout.LabelField($"LOD {i + 1}", EditorStyles.boldLabel);
+                if (editable && GUILayout.Button("Remove", GUILayout.ExpandWidth(false)))
+                {
+                    levels.DeleteArrayElementAtIndex(i);
+                    return;
+                }
+            }
+
+            var height = level.FindPropertyRelative("_screenHeight");
+            float minHeight = i + 1 < count
+                ? levels.GetArrayElementAtIndex(i + 1).FindPropertyRelative("_screenHeight").floatValue + k_MinHeight
+                : k_MinHeight;
+            var rect = EditorGUILayout.GetControlRect();
+            using (new EditorGUI.PropertyScope(rect, s_screenHeightLabel, height))
+            {
+                EditorGUI.BeginChangeCheck();
+                float percent = EditorGUI.Slider(rect, s_screenHeightLabel, height.floatValue * 100f,
+                    minHeight * 100f, (previousHeight - k_MinHeight) * 100f);
+                if (EditorGUI.EndChangeCheck()) height.floatValue = percent / 100f;
+            }
+            previousHeight = height.floatValue;
+            var scale = level.FindPropertyRelative("_subdivisionMultiplier");
+            EditorGUILayout.PropertyField(scale);
+            previousScale = scale.floatValue;
+            var axes = level.FindPropertyRelative("_overrideAxisMultipliers");
+            EditorGUILayout.PropertyField(axes);
+            if (!axes.boolValue) continue;
+            EditorGUILayout.PropertyField(level.FindPropertyRelative("_pipeLength"));
+            EditorGUILayout.PropertyField(level.FindPropertyRelative("_pipeGirth"));
+            EditorGUILayout.PropertyField(level.FindPropertyRelative("_roadLength"));
+            EditorGUILayout.PropertyField(level.FindPropertyRelative("_roadWidth"));
+            EditorGUILayout.PropertyField(level.FindPropertyRelative("_roadSide"));
+        }
+
+        if (!editable || count >= GreyPrimitiveManager.MaxLodLevels) return;
+        using (new EditorGUI.DisabledScope(previousHeight < 2f * k_MinHeight))
+            if (GUILayout.Button($"Add LOD {count + 1}"))
+            {
+                float height = count == 0 ? 0.15f : Mathf.Max(k_MinHeight, previousHeight * 0.4f);
+                levels.arraySize++;
+                levels.GetArrayElementAtIndex(count).boxedValue = new GreyPrimitiveManager.LodLevel(height, previousScale * 0.5f);
+            }
     }
 
     /// <summary>Rebuilds every primitive under a manager after a density change, each once.</summary>

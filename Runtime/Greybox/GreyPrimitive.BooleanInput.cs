@@ -10,8 +10,10 @@ public abstract partial class GreyPrimitive
 
     [System.NonSerialized] GreyBooleanBake _booleanBake;
 
-    /// <summary>The bake of this primitive's cut solid and mesh. Meaningful while <see cref="IsBooleanSolid"/>.</summary>
-    internal GreyBooleanBake BooleanBake => _booleanBake ??= new GreyBooleanBake(this);
+    /// <summary>Lower levels use separate cut solids so they preserve the primary bake for the collider and other cuts.</summary>
+    internal GreyBooleanBake BooleanBake => BakingLod.HasValue
+        ? new GreyBooleanBake(this)
+        : (_booleanBake ??= new GreyBooleanBake(this));
 
     /// <summary>
     /// True when this primitive's solid is a baked cut (a primitive cut by Operators, a Boolean Result):

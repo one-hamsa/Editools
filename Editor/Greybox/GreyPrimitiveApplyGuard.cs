@@ -65,7 +65,7 @@ static class GreyPrimitiveApplyGuard
             // Legitimate filter: an object added on top of the instance has no source — nothing
             // of it was applied.
             if (source == null) continue;
-            if (source.PrefabAssetBakeIsValid()) continue;
+            if (source.PrefabAssetBakeIsValid() && !GreyPrimitiveLodBaker.NeedsPrefabRepair(source)) continue;
 
             if (s_invalidSources.Count == 0)
             {
@@ -135,7 +135,7 @@ static class GreyPrimitiveApplyGuard
             s_createdPaths.RemoveAt(i);
             foreach (var prim in assetRoot.GetComponentsInChildren<GreyPrimitive>(includeInactive: true))
             {
-                if (prim.PrefabAssetBakeIsValid()) continue;
+                if (prim.PrefabAssetBakeIsValid() && !GreyPrimitiveLodBaker.NeedsPrefabRepair(prim)) continue;
                 s_invalidSources.Add(prim);
                 assetRoots.Add(assetRoot);
             }
@@ -175,8 +175,9 @@ static class GreyPrimitiveApplyGuard
         using var pathsScope = HashSetPool<string>.Get(out var rebakedPaths);
         foreach (var source in sources)
         {
-            if (source.PrefabAssetBakeIsValid()) continue;
-            source.RebuildMesh(); // embeds fresh sub-assets into the prefab and writes the file
+            if (source.PrefabAssetBakeIsValid() && !GreyPrimitiveLodBaker.NeedsPrefabRepair(source)) continue;
+            if (!source.PrefabAssetBakeIsValid()) source.RebuildMesh();
+            GreyPrimitiveLodBaker.RepairPrefab(source);
             rebaked.Add(source);
             rebakedPaths.Add(AssetDatabase.GetAssetPath(source));
         }

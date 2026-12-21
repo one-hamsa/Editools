@@ -105,13 +105,14 @@ static class GreyboxLinkHierarchy
     {
         foreach (Transform child in box.transform)
         {
+            if (GreyPrimitive.IsGeneratedLodChild(child)) continue;
             // The Operators that cut the box sit below it and move with it.
             if (child.TryGetComponent<GreyPrimitive>(out var input) && box.HasBooleanOperator(input)) continue;
             if (!child.TryGetComponent<Greybox>(out var member) || !boxes.Contains(member)) return true;
         }
         foreach (var component in box.GetComponents<Component>())
             if (!(component is Transform || component is Greybox || component is MeshFilter
-                || component is MeshRenderer || component is MeshCollider)) return true;
+                || component is MeshRenderer || component is MeshCollider || component == box.GeneratedLodGroup)) return true;
         return false;
     }
 

@@ -613,6 +613,9 @@ public partial class Greyroad
         ComputeMonotoneTangents(bankVals,   vertexLen, bankTan,   smoothing, closed: closed);
 
         float lengthMultiplier = Mathf.Max(0.1f, _lengthSubdivMultiplier) * GetManagerLengthMultiplier() * lengthSubdivScale;
+#if UNITY_EDITOR
+        if (BakingLod is { } level) lengthMultiplier *= level.RoadLength;
+#endif
         // Ring steps per world unit and per degree of turning. A draft keeps only the rings the bends need.
         float stepsPerUnit = draft ? 0f : ringSpacing > 0f ? 1f / ringSpacing : density * lengthMultiplier;
         float stepsPerDegree = draft || ringSpacing > 0f ? 1f / 10f : lengthMultiplier / 5f;
@@ -706,25 +709,32 @@ public partial class Greyroad
         float perEdge = 0.5f / frames.Length;
         float widthMultiplier = Mathf.Max(0f, _widthSubdivMultiplier) * GetManagerWidthMultiplier();
         float sideMultiplier = Mathf.Max(0f, _sideSubdivMultiplier) * GetManagerSideMultiplier();
+#if UNITY_EDITOR
+        if (BakingLod is { } level)
+        {
+            widthMultiplier *= level.RoadWidth;
+            sideMultiplier *= level.RoadSide;
+        }
+#endif
         widthCells = Segments(width * perEdge, density * widthMultiplier);
         sideCells = Segments(height * perEdge, density * sideMultiplier);
     }
 
     float GetManagerLengthMultiplier()
     {
-        var manager = GetComponentInParent<GreyPrimitiveManager>();
+        var manager = GetComponentInParent<GreyPrimitiveManager>(includeInactive: true);
         return manager != null ? manager.GreyroadLengthSubdivMultiplier : 1f;
     }
 
     float GetManagerWidthMultiplier()
     {
-        var manager = GetComponentInParent<GreyPrimitiveManager>();
+        var manager = GetComponentInParent<GreyPrimitiveManager>(includeInactive: true);
         return manager != null ? manager.GreyroadWidthSubdivMultiplier : 1f;
     }
 
     float GetManagerSideMultiplier()
     {
-        var manager = GetComponentInParent<GreyPrimitiveManager>();
+        var manager = GetComponentInParent<GreyPrimitiveManager>(includeInactive: true);
         return manager != null ? manager.GreyroadSideSubdivMultiplier : 1f;
     }
 
@@ -735,7 +745,7 @@ public partial class Greyroad
 
     float GetManagerEdgeSmoothing()
     {
-        var manager = GetComponentInParent<GreyPrimitiveManager>();
+        var manager = GetComponentInParent<GreyPrimitiveManager>(includeInactive: true);
         return manager != null ? manager.GreyroadEdgeSmoothing : 1f;
     }
 

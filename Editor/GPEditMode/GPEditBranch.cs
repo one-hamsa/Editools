@@ -265,6 +265,7 @@ static partial class GPEdit
         var picked = HandleUtility.PickGameObject(mouse, false, s_linkIgnore);
         // Legitimate filter: nothing under the cursor.
         if (picked == null) return;
+        if (GreyPrimitive.IsGeneratedLodChild(picked.transform)) picked = picked.transform.parent.gameObject;
         // A road that is cut by a Boolean is drawn by its Boolean Result; the click on the result means that road.
         GreyPrimitive primitive = picked.GetComponent<GreyPrimitive>();
         while (primitive is GreyBooleanResult result) primitive = result.Subject;

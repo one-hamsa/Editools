@@ -416,10 +416,7 @@ public abstract partial class GreyPrimitive : MonoBehaviour
     /// </summary>
     bool GenerateBakedMeshes(Mesh renderMesh, Mesh colliderMesh)
     {
-        GenerateShownMesh(renderMesh);
-        renderMesh.RecalculateBounds();
-        ApplyPlanarUv(renderMesh);
-        ApplyFaceFlip(renderMesh);
+        GenerateRenderMesh(renderMesh);
         if (!UsesColliderMesh) return false;
 
         _suppressSubdivision = true;
@@ -431,7 +428,41 @@ public abstract partial class GreyPrimitive : MonoBehaviour
         return true;
     }
 
+    void GenerateRenderMesh(Mesh mesh)
+    {
+        GenerateShownMesh(mesh);
+        mesh.RecalculateBounds();
+        ApplyPlanarUv(mesh);
+        ApplyFaceFlip(mesh);
+    }
+
 #if UNITY_EDITOR
+    // A ledge samples its source road, and a cut samples its inputs. All use the same level
+    // for this synchronous mesh generation, without changing any of their authored settings.
+    protected static GreyPrimitiveManager.LodLevel? BakingLod { get; private set; }
+
+    /// <summary>Generates a lower render level from the current inputs after the primary bake.</summary>
+    public void GenerateLodMesh(Mesh target, GreyPrimitiveManager.LodLevel level)
+    {
+        if (target == null || target == _mesh || target == _colliderMesh)
+        {
+            Debug.LogError($"[GreyPrimitive] '{name}' needs a separate target mesh for its LOD.", this);
+            return;
+        }
+
+        var previous = BakingLod;
+        BakingLod = level;
+        try
+        {
+            target.Clear(false);
+            GenerateRenderMesh(target);
+        }
+        finally
+        {
+            BakingLod = previous;
+        }
+    }
+
     /// <summary>
     /// Generates what <see cref="RebuildMesh"/> would bake into the given meshes. The primitive's own
     /// meshes, MeshFilter and MeshCollider are not touched and nothing is persisted. Returns whether
@@ -492,6 +523,16 @@ public abstract partial class GreyPrimitive : MonoBehaviour
 
     protected internal float ComputeEffectiveDensity()
     {
+        float density = ComputeSourceDensity();
+#if UNITY_EDITOR
+        if (BakingLod is { } level) density *= level.SubdivisionMultiplier;
+#endif
+        return density;
+    }
+
+    /// <summary>Density before Auto LOD. Pipes and roads apply the level once per axis, including bends.</summary>
+    protected float ComputeSourceDensity()
+    {
         if (_suppressSubdivision) return 0f;
         float multiplier = Mathf.Max(0f, _subdivisionMultiplier);
 #if UNITY_EDITOR
@@ -501,7 +542,7 @@ public abstract partial class GreyPrimitive : MonoBehaviour
         if (IsDraftBake) return 0f;
 #endif
         if (multiplier == 0f) return 0f;
-        var manager = GetComponentInParent<GreyPrimitiveManager>();
+        var manager = GetComponentInParent<GreyPrimitiveManager>(includeInactive: true);
         float density = manager != null ? manager.VertexDensity : 0f;
         return density * multiplier;
     }

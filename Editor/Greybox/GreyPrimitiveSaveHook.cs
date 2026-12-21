@@ -13,6 +13,7 @@ static class GreyPrimitiveSaveHook
 {
     static GreyPrimitiveSaveHook()
     {
+        GreyPrimitiveLodBaker.Register();
         EditorSceneManager.sceneSaving += OnSceneSaving;
         EditorSceneManager.sceneSaved += OnSceneSaved;
         PrefabStage.prefabSaving += OnPrefabSaving;
@@ -51,8 +52,10 @@ static class GreyPrimitiveSaveHook
 
     static void ClearStaleColliders(GameObject root)
     {
-        foreach (var prim in root.GetComponentsInChildren<GreyPrimitive>(includeInactive: true))
+        var primitives = root.GetComponentsInChildren<GreyPrimitive>(includeInactive: true);
+        foreach (var prim in primitives)
             prim.ClearStaleColliderMesh();
+        GreyPrimitiveLodBaker.BeforeSave(primitives);
     }
 
     static void NotifySaved(GameObject root)
@@ -101,6 +104,9 @@ static class GreyPrimitiveSaveHook
         }
 
         for (int i = 0; i < stagePrims.Length; i++)
+        {
             stagePrims[i].RelinkStageMeshes(assetPrims[i]);
+            GreyPrimitiveLodBaker.RelinkStageMeshes(stagePrims[i], assetPrims[i]);
+        }
     }
 }

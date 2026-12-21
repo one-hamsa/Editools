@@ -32,6 +32,7 @@ public partial class Greyroad
         public float halfWidth;
         public float halfHeight;
         public float arcLen;  // cumulative distance along the spline, in local units
+        public float uvLoopFit; // whole V repeats around a closed path, 1 on an open path
         public float param;   // segment index + fraction of that segment's length
         public float lengthFraction; // 0 at the first ring, 1 at the last, by length: the blend of the corner offsets
         // Local-space offsets of the cross-section's corners from the box shape; zero without corner offsets.
@@ -43,7 +44,7 @@ public partial class Greyroad
         int vertCount = _vertices.Count;
         if (vertCount < 2) { mesh.Clear(); return; }
 
-        float density = ComputeEffectiveDensity();
+        float density = ComputeSourceDensity();
 
         RingFrame[] frames = BuildMeshFrames(density);
         int ringCount = frames.Length;
@@ -113,7 +114,7 @@ public partial class Greyroad
             RingFrame[] frames = BuildFrames(density, stretch.start, stretch.end, draft, ringSpacing);
             // Legitimate filter: a stretch too short for a ring step has no mesh.
             if (frames.Length < 2) continue;
-            ApplyCornerOffsets(frames, fromArc, length);
+            ApplyCornerOffsets(frames, fromArc, length, whole[0].uvLoopFit);
             pieces.Add(new Piece { frames = frames, startsAtGap = stretch.startsAtGap, endsAtGap = stretch.endsAtGap });
             hasFirst |= stretch.start <= 0f;
             hasLast |= stretch.end >= max;
@@ -171,12 +172,11 @@ public partial class Greyroad
         RingFrame[] frames = IsLedge ? BuildLedgeFrames(draft, ringSpacing)
             : BuildFrames(density, 0f, SegmentCount, draft, ringSpacing);
         int last = frames.Length - 1;
-        _uvLoopFit = 1f;
         // Legitimate filter: a degenerate path has no rings to offset.
         if (last < 1) return frames;
-        if (IsClosedPath)
-            _uvLoopFit = GreySplineMath.UvLoopFit((frames[last].arcLen - frames[0].arcLen) * (IsLedge ? 1f : _uvPathLengthScale) * _uvVMultiplier);
-        ApplyCornerOffsets(frames, frames[0].arcLen, frames[last].arcLen - frames[0].arcLen);
+        float length = frames[last].arcLen - frames[0].arcLen;
+        float uvLoopFit = IsClosedPath ? GreySplineMath.UvLoopFit(length * (IsLedge ? 1f : _uvPathLengthScale) * _uvVMultiplier) : 1f;
+        ApplyCornerOffsets(frames, frames[0].arcLen, length, uvLoopFit);
         return frames;
     }
 
@@ -184,12 +184,13 @@ public partial class Greyroad
     /// Sets the rings' length fractions over the whole road (from arc length <paramref name="fromArc"/>,
     /// <paramref name="length"/> long) and the corner offsets blended by them.
     /// </summary>
-    void ApplyCornerOffsets(RingFrame[] frames, float fromArc, float length)
+    void ApplyCornerOffsets(RingFrame[] frames, float fromArc, float length, float uvLoopFit)
     {
         int last = frames.Length - 1;
         for (int i = 0; i <= last; i++)
         {
             ref RingFrame f = ref frames[i];
+            f.uvLoopFit = uvLoopFit;
             f.lengthFraction = length > 1e-6f ? Mathf.Clamp01((f.arcLen - fromArc) / length) : (float)i / Mathf.Max(1, last);
             if (!HasCornerOffsets) continue;
             f.leftBottomOffset  = SectionOffset(f, Vector3.Lerp(_cornerOffsets[0], _cornerOffsets[4], f.lengthFraction));
@@ -288,7 +289,7 @@ public partial class Greyroad
     RingFrame[] BuildLedgeFrames(bool draft = false, float ringSpacing = 0f)
     {
         var source = _ledgeSource;
-        var frames = source.BuildFramesAcrossLoop(source.ComputeEffectiveDensity(), _ledgeStart, _ledgeEnd, draft, ringSpacing,
+        var frames = source.BuildFramesAcrossLoop(source.ComputeSourceDensity(), _ledgeStart, _ledgeEnd, draft, ringSpacing,
             Mathf.Max(0.1f, _lengthSubdivMultiplier));
         Transform from = source.transform, to = transform;
         Vector3 refUp = from.InverseTransformDirection(Vector3.up).normalized;
@@ -322,6 +323,9 @@ public partial class Greyroad
     /// </summary>
     void SyncLedgeVertices(RingFrame[] frames)
     {
+#if UNITY_EDITOR
+        if (BakingLod.HasValue) return;
+#endif
         PickLedgeVertexRings(frames, s_ledgeVertexRings);
         WriteLedgeVertices(frames, s_ledgeVertexRings);
     }
@@ -446,12 +450,9 @@ public partial class Greyroad
         }
     }
 
-    // Scale on the path length that makes the V texture coordinate repeat a whole number of times round a
-    // closed path, so the texture has no seam; 1 on an open path. Set by BuildMeshFrames.
-    [NonSerialized] float _uvLoopFit = 1f;
-
-    /// <summary>Path length the V texture coordinate is computed from, for a ring at <paramref name="arcLen"/>.</summary>
-    float UvPathLength(float arcLen) => IsLedge ? arcLen * _uvLoopFit : arcLen * _uvPathLengthScale * _uvLoopFit + _uvPathLengthOffset;
+    float UvPathLength(in RingFrame frame) => IsLedge
+        ? frame.arcLen * frame.uvLoopFit
+        : frame.arcLen * _uvPathLengthScale * frame.uvLoopFit + _uvPathLengthOffset;
 
     /// <summary>One cross-section of the path the mesh is built from, in world space.</summary>
     public struct PathFrame
@@ -614,7 +615,7 @@ public partial class Greyroad
                 verts.Add(p);
                 norms.Add(n);
                 // U spans 0-1 across the width (a road: top-down projection; a ledge: each face), V repeats by arc length.
-                uvs.Add(new Vector2(uvU * _uvUMultiplier + _uvUOffset, UvPathLength(frames[ring].arcLen) * _uvVMultiplier + _uvVOffset));
+                uvs.Add(new Vector2(uvU * _uvUMultiplier + _uvUOffset, UvPathLength(frames[ring]) * _uvVMultiplier + _uvVOffset));
             }
         }
 
@@ -664,7 +665,7 @@ public partial class Greyroad
                 // U spans the width, V is the cap's constant arc-length position. A ledge's cap spans U 0-1
                 // across itself, left to right seen from outside, and V repeats by height above its bottom.
                 float capU = Mathf.Clamp(faceUv && !isStart ? 1f - su : su, k_UvEdgeInset, 1f - k_UvEdgeInset);
-                float capV = faceUv ? fullH * (1f - sv) : UvPathLength(f.arcLen);
+                float capV = faceUv ? fullH * (1f - sv) : UvPathLength(f);
                 uvs.Add(new Vector2(capU * _uvUMultiplier + _uvUOffset, capV * _uvVMultiplier + _uvVOffset));
             }
         }

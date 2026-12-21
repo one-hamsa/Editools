@@ -270,6 +270,7 @@ public class SnapToSurface : EditorWindow
             ? stageRoot.GetComponentsInChildren<MeshFilter>(true)
             : GameObject.FindObjectsByType<MeshFilter>(FindObjectsSortMode.None);
         foreach (var mf in meshFilters) {
+            if (GreyPrimitive.IsGeneratedLodChild(mf.transform)) continue;
             MeshRenderer mr = mf.GetComponent<MeshRenderer>();
             // mr.enabled is the component toggle only; an inactive GameObject (or one
             // under an inactive parent) keeps enabled == true, so activeInHierarchy is

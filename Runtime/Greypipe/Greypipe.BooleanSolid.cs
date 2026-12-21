@@ -29,7 +29,7 @@ public partial class Greypipe
         if (_vertices == null || _vertices.Count < 2) return;
 
         using var piecesScope = ListPool<Shape>.Get(out var pieces);
-        BuildPieces(draft ? 0f : ComputeEffectiveDensity(), pieces);
+        BuildPieces(draft ? 0f : ComputeSourceDensity(), pieces);
         using var vertsScope = ListPool<Vector3>.Get(out var verts);
         using var normalsScope = ListPool<Vector3>.Get(out var normals);
         using var uvsScope = ListPool<Vector2>.Get(out var uvs);
@@ -82,7 +82,7 @@ public partial class Greypipe
         // Legitimate filter: a pipe without a path has no solid.
         if (_vertices == null || _vertices.Count < 2) return false;
         using var piecesScope = ListPool<Shape>.Get(out var pieces);
-        BuildPieces(ComputeEffectiveDensity(), pieces);
+        BuildPieces(ComputeSourceDensity(), pieces);
         bool any = false;
         foreach (var shape in pieces)
             foreach (Ring ring in shape.rings)

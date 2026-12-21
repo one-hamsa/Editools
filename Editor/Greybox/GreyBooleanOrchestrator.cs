@@ -628,8 +628,7 @@ static class GreyBooleanOrchestrator
             foreach (var ownOperator in ownOperators) Release(ownOperator, result, host);
         }
         // Preserve unrelated children rather than deleting them with the wrapper.
-        while (result.transform.childCount > 0)
-            Undo.SetTransformParent(result.transform.GetChild(0), host, k_Label);
+        MoveUnrelatedChildren(result.transform, host, k_Label);
         Undo.DestroyObjectImmediate(result.gameObject);
         ReBakeFrom(op);
         if (subject != null)
@@ -749,8 +748,7 @@ static class GreyBooleanOrchestrator
         nodes.Sort((a, b) => GreyboxLinkHierarchy.Depth(b.transform).CompareTo(GreyboxLinkHierarchy.Depth(a.transform)));
         foreach (var node in nodes)
         {
-            while (node.transform.childCount > 0)
-                Undo.SetTransformParent(node.transform.GetChild(0), host, k_ExplodeLabel);
+            MoveUnrelatedChildren(node.transform, host, k_ExplodeLabel);
             Undo.DestroyObjectImmediate(node.gameObject);
         }
 
@@ -1128,6 +1126,16 @@ static class GreyBooleanOrchestrator
         return false;
     }
 
+    static void MoveUnrelatedChildren(Transform wrapper, Transform host, string label)
+    {
+        for (int i = 0; i < wrapper.childCount;)
+        {
+            var child = wrapper.GetChild(i);
+            if (GreyPrimitive.IsGeneratedLodChild(child)) i++;
+            else Undo.SetTransformParent(child, host, label);
+        }
+    }
+
     static void SetEnabled(GreyPrimitive node, bool enabled)
     {
         var renderer = node.GetComponent<MeshRenderer>();
@@ -1135,6 +1143,7 @@ static class GreyBooleanOrchestrator
         {
             Undo.RecordObject(renderer, k_Label);
             renderer.enabled = enabled;
+            GreyPrimitiveLodBaker.Schedule(node);
             EditorUtility.SetDirty(renderer);
             PrefabUtility.RecordPrefabInstancePropertyModifications(renderer);
         }

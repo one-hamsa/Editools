@@ -129,6 +129,7 @@ static class GreyboxSelectionFit
 
             foreach (var mf in target.GetComponentsInChildren<MeshFilter>())
             {
+                if (GreyPrimitive.IsGeneratedLodChild(mf.transform)) continue;
                 var mr = mf.GetComponent<MeshRenderer>();
                 if (mr == null || !mr.enabled || !mf.gameObject.activeInHierarchy)
                     continue;
