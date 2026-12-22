@@ -247,7 +247,8 @@ static class SceneViewVertexCounter
         s_activeLods.Clear();
         foreach (var entry in s_lodGroups)
         {
-            bool filters = entry.group.enabled && entry.group.gameObject.activeInHierarchy;
+            // Scene changes can destroy cached objects before hierarchyChanged. Keep the slot for surviving renderers.
+            bool filters = entry.group != null && entry.group.enabled && entry.group.gameObject.activeInHierarchy;
             s_activeLods.Add(filters ? GetActiveLodIndex(entry, cam) : k_LodFilterOff);
         }
 
@@ -267,7 +268,7 @@ static class SceneViewVertexCounter
 
         foreach (var r in s_renderers)
         {
-            if (!IsDrawn(r)) continue;
+            if (r == null || !IsDrawn(r)) continue;
 
             long count = GetDrawnVertexCount(r);
             if (count == 0) continue;
