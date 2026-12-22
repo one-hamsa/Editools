@@ -5,7 +5,7 @@ using UnityEngine.SceneManagement;
 
 /// <summary>
 /// Keeps scene and prefab saves writing the grey primitives' real baked meshes: re-points an opened
-/// prefab stage at the meshes embedded in the prefab file, drops stale collider twins before a save,
+/// prefab stage at the meshes embedded in the prefab file, drops unused collider twins before a save,
 /// and writes dirty embedded meshes after one.
 /// </summary>
 [InitializeOnLoad]
@@ -32,8 +32,7 @@ static class GreyPrimitiveSaveHook
         RelinkCurrentStage();
     }
 
-    // Pre-save: drop stale collider twins on types that reuse the render mesh (Greypipe, Greyroad)
-    // so the cleared state is what gets written, not re-bloated next save.
+    // Pre-save: drop collider twins nothing uses, so the cleared state is what gets written.
     static void OnSceneSaving(Scene scene, string path)
     {
         foreach (var root in scene.GetRootGameObjects())

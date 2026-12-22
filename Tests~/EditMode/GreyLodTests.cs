@@ -28,6 +28,7 @@ public static class GreyLodTests
             CheckInheritance(manager, nested);
             CheckBakes(nested, meshes);
             CheckAlternateMeshes(root, meshes);
+            CheckUnusedCollider(root, meshes);
             return "GreyLodTests: PASS";
         }
         catch (Exception e)
@@ -179,6 +180,39 @@ public static class GreyLodTests
         Bake();
         Check(manual != null && manual.lodCount == 1 && manual.GetLODs()[0].screenRelativeTransitionHeight == 0.03f
             && go.transform.childCount == 1, "An authored group must survive Auto LOD.");
+    }
+
+    static void CheckUnusedCollider(GameObject root, HashSet<Mesh> meshes)
+    {
+        Greybox Box(GameObject parent, string name)
+        {
+            var box = Child(parent, name).AddComponent<Greybox>();
+            box.RebuildMesh();
+            meshes.Add(box.BakedRenderMesh);
+            meshes.Add(box.ColliderMesh);
+            return box;
+        }
+
+        var plain = Box(root, "Plain");
+        var render = plain.BakedRenderMesh;
+        Check(plain.ClearStaleColliderMesh() && plain.ColliderMesh == null && plain.BakedRenderMesh == render,
+            "Without a MeshCollider the save must drop only the collider mesh.");
+        Check(!plain.ClearStaleColliderMesh(), "A second save must find nothing to drop.");
+
+        var collider = plain.gameObject.AddComponent<MeshCollider>();
+        plain.ApplyColliderMesh();
+        meshes.Add(plain.ColliderMesh);
+        Check(plain.ColliderMesh != null && collider.sharedMesh == plain.ColliderMesh,
+            "Set Collider must bake the dropped collider mesh again.");
+        CheckTriangles(plain.ColliderMesh, 12);
+        Check(!plain.ClearStaleColliderMesh() && collider.sharedMesh == plain.ColliderMesh,
+            "A MeshCollider must keep its collider mesh.");
+
+        var compound = Child(root, "Compound").AddComponent<GreyboxCompound>();
+        var part = Box(compound.gameObject, "Part");
+        compound.Parts.Add(part);
+        Check(!part.ClearStaleColliderMesh() && part.ColliderMesh != null,
+            "A compound must keep the collider meshes of its parts.");
     }
 
     static void CheckDuplicate(Greybox original, HashSet<Mesh> meshes)

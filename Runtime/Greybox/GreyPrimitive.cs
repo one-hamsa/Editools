@@ -303,11 +303,11 @@ public abstract partial class GreyPrimitive : MonoBehaviour
     }
 
     /// <summary>
-    /// Drops a stale collider twin from a type that reuses the render mesh for collision
-    /// (<see cref="UsesColliderMesh"/> == false, e.g. Greypipe, Greyroad). Such a twin only exists
-    /// as leftover serialized data from an older bake; nothing rebuilds or references it, so it's
-    /// dead weight in the scene/prefab. Called pre-save by the save hook. No-op for collider-mesh
-    /// types and when the field is already clear. Returns true when it cleared something.
+    /// Drops a collider twin nothing uses, so it is not saved. Called pre-save by the save hook. Either
+    /// the type reuses the render mesh for collision (<see cref="UsesColliderMesh"/> == false, e.g.
+    /// Greypipe, Greyroad) and the twin is left over from an older bake, or the twin of a plain scene
+    /// object has no reader (<see cref="HasUnreadSceneColliderMesh"/>); the next rebuild bakes that one
+    /// again. No-op when the field is already clear. Returns true when it cleared something.
     /// A scene-embedded twin is dropped just by nulling the reference (the save won't serialize an
     /// unreferenced object); a twin embedded as this primitive's own prefab sub-asset is also
     /// removed from the asset, guarded so a mesh a sibling still shares is never yanked.
@@ -316,8 +316,8 @@ public abstract partial class GreyPrimitive : MonoBehaviour
     /// </summary>
     public bool ClearStaleColliderMesh()
     {
-        if (UsesColliderMesh) return false;
         if (_colliderMesh == null && _colliderMeshOwnerId == 0) return false;
+        if (UsesColliderMesh && !HasUnreadSceneColliderMesh()) return false;
 
         if (_colliderMesh != null && AssetDatabase.Contains(_colliderMesh)
             && PrefabUtility.GetCorrespondingObjectFromSource(this) != null)
@@ -336,6 +336,15 @@ public abstract partial class GreyPrimitive : MonoBehaviour
         _colliderMeshOwnerId = 0;
         return true;
     }
+
+    // The readers of a twin are this object's MeshCollider and the compound this primitive is a part of.
+    // Prefab bakes and prefab instances keep theirs: PrefabAssetBakeIsValid requires it in the asset, and
+    // clearing it on an instance would add an override.
+    bool HasUnreadSceneColliderMesh() =>
+        !TryGetComponent<MeshCollider>(out _)
+        && GreyGeometry.Owner(this) is not GreyboxCompound
+        && !PrefabUtility.IsPartOfPrefabInstance(this)
+        && GetContainingPrefabPath() == null;
 
     protected virtual void Reset()
     {
