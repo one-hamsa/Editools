@@ -35,14 +35,17 @@ static class GreyPrimitiveSaveHook
     // Pre-save: drop collider twins nothing uses, so the cleared state is what gets written.
     static void OnSceneSaving(Scene scene, string path)
     {
-        foreach (var root in scene.GetRootGameObjects())
+        var roots = scene.GetRootGameObjects();
+        foreach (var root in roots)
             ClearStaleColliders(root);
+        GreySceneMeshes.Store(scene, roots, path);
     }
 
     static void OnPrefabSaving(GameObject prefabRoot) => ClearStaleColliders(prefabRoot);
 
     static void OnSceneSaved(Scene scene)
     {
+        GreySceneMeshes.AfterSave(scene);
         foreach (var root in scene.GetRootGameObjects())
             NotifySaved(root);
     }

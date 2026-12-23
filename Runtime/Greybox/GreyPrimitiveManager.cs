@@ -70,6 +70,15 @@ public class GreyPrimitiveManager : MonoBehaviour
     public float GreyroadEdgeSmoothing => Mathf.Clamp01(_greyroadEdgeSmoothing);
 
 #if UNITY_EDITOR
+    [SerializeField, Tooltip("Save generated Grey meshes under this manager, including nested managers, in a separate asset beside the scene. Prefab assets keep their own meshes.")]
+    bool _saveMeshesAsSeparateAsset;
+
+    public bool SaveMeshesAsSeparateAsset
+    {
+        get => _saveMeshesAsSeparateAsset;
+        set => _saveMeshesAsSeparateAsset = value;
+    }
+
     public const int DefaultMinLodTriangles = 256;
     public const int MaxLodLevels = 7; // Unity allows eight levels including the original mesh.
 

@@ -38,7 +38,8 @@ public sealed partial class GreyPrimitiveLodBaker
         for (int i = 1; i < group.lodCount; i++)
         {
             var filter = FindLevel(primitive, i);
-            if (filter == null || filter.sharedMesh == null || !EditorUtility.IsPersistent(filter.sharedMesh))
+            if (filter == null || filter.sharedMesh == null || !EditorUtility.IsPersistent(filter.sharedMesh)
+                || AssetDatabase.GetMainAssetTypeAtPath(AssetDatabase.GetAssetPath(filter.sharedMesh)) == typeof(GreySceneMeshes))
                 return true;
         }
         return false;
