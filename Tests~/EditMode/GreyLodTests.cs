@@ -135,6 +135,26 @@ public static class GreyLodTests
         CheckTriangles(collision, 12);
         CheckDuplicate(box, meshes);
 
+        // Simulate Undo restoring only the Greybox state after a delayed bake.
+        box.GeneratedLodGroup = null;
+        Bake();
+        Check(group != null && box.GeneratedLodGroup == group && group.lodCount == 3
+            && group.GetLODs()[2].renderers[0] != null && go.transform.childCount == 3,
+            "An eligible box must recover its generated group without duplicating levels.");
+
+        manager.MinLodTriangles = 256;
+        box.GeneratedLodGroup = null;
+        box.SubdivisionMultiplier = 1f;
+        box.RebuildMesh();
+        Bake();
+        CheckTriangles(box.BakedRenderMesh, 192);
+        Check(!go.TryGetComponent<LODGroup>(out _) && go.transform.childCount == 1 && attachment != null
+            && source.enabled && go.GetComponent<MeshFilter>().sharedMesh == box.BakedRenderMesh,
+            "Undo below the minimum must remove the group together with its lower renderers.");
+
+        box.SubdivisionMultiplier = 2f;
+        box.RebuildMesh();
+        Bake();
         source.enabled = false;
         Bake();
         Check(!source.enabled && !go.TryGetComponent<LODGroup>(out _) && go.transform.childCount == 1,
@@ -180,6 +200,15 @@ public static class GreyLodTests
         Bake();
         Check(manual != null && manual.lodCount == 1 && manual.GetLODs()[0].screenRelativeTransitionHeight == 0.03f
             && go.transform.childCount == 1, "An authored group must survive Auto LOD.");
+
+        attachment.name = GreyPrimitive.LodChildPrefix + 1;
+        attachment.AddComponent<MeshFilter>().sharedMesh = box.BakedRenderMesh;
+        var authored = attachment.AddComponent<MeshRenderer>();
+        manual.SetLODs(new[] { new LOD(0.05f, new Renderer[] { source }), new LOD(0f, new Renderer[] { authored }) });
+        Bake();
+        Check(box.GeneratedLodGroup == null && manual != null && manual.lodCount == 2
+            && manual.GetLODs()[1].renderers[0] == authored && authored != null,
+            "A matching name and threshold must not transfer ownership of an authored group.");
     }
 
     static void CheckUnusedCollider(GameObject root, HashSet<Mesh> meshes)
