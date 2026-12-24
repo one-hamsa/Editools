@@ -55,19 +55,30 @@ public sealed partial class GreyPrimitiveLodBaker
         AssetDatabase.SaveAssetIfDirty(primitive);
     }
 
+    static bool HasGeneratedRenderers(GreyPrimitive primitive, MeshRenderer source, LOD[] levels)
+    {
+        if (levels.Length == 0 || levels[0].renderers.Length != 1 || levels[0].renderers[0] != source) return false;
+        for (int i = 1; i < levels.Length; i++)
+        {
+            var filter = FindLevel(primitive, i);
+            if (filter == null || levels[i].renderers.Length != 1
+                || !filter.TryGetComponent<MeshRenderer>(out var renderer) || renderer != levels[i].renderers[0])
+                return false;
+        }
+        return true;
+    }
+
     static bool CanReuse(GreyPrimitive primitive, MeshRenderer source)
     {
         var group = primitive.GeneratedLodGroup;
         // Every candidate had at least as many triangles as the preceding level.
         if (group == null) return !HasOutput(primitive);
         var levels = group.GetLODs();
-        if (levels.Length == 0 || levels[0].renderers.Length != 1 || levels[0].renderers[0] != source) return false;
+        if (!HasGeneratedRenderers(primitive, source, levels)) return false;
         for (int i = 1; i < levels.Length; i++)
         {
-            var filter = FindLevel(primitive, i);
-            if (filter == null || filter.sharedMesh == null || levels[i].renderers.Length != 1
-                || !filter.TryGetComponent<MeshRenderer>(out var renderer) || renderer != levels[i].renderers[0])
-                return false;
+            var renderer = (MeshRenderer)levels[i].renderers[0];
+            if (renderer.GetComponent<MeshFilter>().sharedMesh == null) return false;
             SyncRenderer(source, renderer);
         }
         return true;

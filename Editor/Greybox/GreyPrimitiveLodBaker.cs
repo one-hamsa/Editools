@@ -164,6 +164,15 @@ public sealed partial class GreyPrimitiveLodBaker
             Debug.LogError($"[Greybox] '{primitive.name}' references another object's Auto LOD group.", primitive);
             return;
         }
+        // Undo can restore the primitive's empty reference while the generated group and children remain.
+        if (group == null && primitive.TryGetComponent(out group))
+        {
+            if (group.lodCount < 2 || !HasGeneratedRenderers(primitive, primitive.GetComponent<MeshRenderer>(), group.GetLODs()))
+                return;
+            primitive.GeneratedLodGroup = group;
+            primitive.LodBakeSignature = 0;
+        }
+
         var settings = GreyPrimitiveManager.ResolveLodSettings(primitive.transform);
         if (settings == null || settings.LodLevels.Count == 0)
         {
@@ -175,7 +184,7 @@ public sealed partial class GreyPrimitiveLodBaker
         int triangles = mesh != null ? TriangleCount(mesh) : 0;
         if (triangles <= 1 || triangles < settings.MinLodTriangles || !source.enabled
             || source.additionalVertexStreams != null || primitive.GetComponent<MeshFilter>().sharedMesh != mesh
-            || UsesAuthoredLod(source, group))
+            || UsesAncestorLod(source))
         {
             if (group != null || primitive.LodBakeSignature != 0 || HasOutput(primitive)) Clear(primitive);
             return;
@@ -203,9 +212,8 @@ public sealed partial class GreyPrimitiveLodBaker
         }
     }
 
-    static bool UsesAuthoredLod(MeshRenderer source, LODGroup generated)
+    static bool UsesAncestorLod(MeshRenderer source)
     {
-        if (generated == null && source.TryGetComponent<LODGroup>(out _)) return true;
         for (var t = source.transform.parent; t != null; t = t.parent)
         {
             if (!t.TryGetComponent<LODGroup>(out var group)) continue;
