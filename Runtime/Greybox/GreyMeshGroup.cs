@@ -2,6 +2,24 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 
+#if UNITY_EDITOR
+/// <summary>Per-slot renderer overrides that can be baked into a Grey Mesh Group.</summary>
+public interface IGreyMeshMaterialOverrides
+{
+    public interface ISlot
+    {
+        bool Matches(ISlot other);
+    }
+
+    int SlotCount { get; }
+    Component TransientHelper { get; }
+    ISlot GetActiveSlot(int index);
+    void ClearAppliedOverrides();
+    void SetSlot(int index, ISlot source);
+    void ApplyGroupOverrides();
+}
+#endif
+
 /// <summary>Draws the computed meshes of editable sources together. The source colliders stay in place.</summary>
 #if UNITY_EDITOR
 [ExecuteAlways]
@@ -48,6 +66,13 @@ public sealed class GreyMeshGroup : MonoBehaviour
 
     [SerializeField, HideInInspector] List<Source> _sources = new();
     public List<Source> Sources => _sources;
+
+    [SerializeField, HideInInspector, Tooltip("Material override component added by the group.")]
+    MonoBehaviour _generatedOverrides;
+    [SerializeField, HideInInspector, Tooltip("Output slots copied from source renderers.")]
+    List<int> _generatedSlots = new();
+    public MonoBehaviour GeneratedOverrides { get => _generatedOverrides; set => _generatedOverrides = value; }
+    public List<int> GeneratedSlots => _generatedSlots;
 
     [field: NonSerialized] public Mesh OwnedMesh { get; set; }
 #endif

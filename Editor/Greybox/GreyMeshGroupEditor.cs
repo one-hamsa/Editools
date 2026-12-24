@@ -354,9 +354,12 @@ public sealed class GreyMeshGroupEditor : Editor
             GameObjectUtility.SetStaticEditorFlags(go, (StaticEditorFlags)group.ParentFlags);
             GreyMeshGroupBaker.Record(go);
         }
+        var helper = GreyMeshGroupBaker.RemoveOverrides(group);
         Undo.DestroyObjectImmediate(group);
-        if (go.GetComponents<Component>().Length == 3 || go.TryGetComponent<GreyPrimitiveManager>(out _))
+        if (go.GetComponents<Component>().Length == (helper != null ? 4 : 3) ||
+            (go.TryGetComponent<GreyPrimitiveManager>(out _) && !go.TryGetComponent<IGreyMeshMaterialOverrides>(out _)))
         {
+            if (helper != null) Object.DestroyImmediate(helper);
             Undo.DestroyObjectImmediate(renderer);
             Undo.DestroyObjectImmediate(filter);
         }

@@ -186,6 +186,7 @@ static class GreyMeshGroupUpdates
                 Transform tr => tr,
                 MeshFilter filter => filter.transform,
                 MeshRenderer renderer => renderer.transform,
+                IGreyMeshMaterialOverrides overrides => ((Component)overrides).transform,
                 GameObject go => go.transform,
                 _ => null
             };
@@ -216,6 +217,13 @@ static class GreyMeshGroupUpdates
             }
             r.GetSharedMaterials(materials);
             foreach (var material in materials) hash.Add(material);
+            if (r.TryGetComponent<IGreyMeshMaterialOverrides>(out var overrides))
+            {
+                var component = (Behaviour)overrides;
+                hash.Add(component.GetInstanceID());
+                hash.Add(component.enabled);
+                hash.Add(EditorUtility.GetDirtyCount(component));
+            }
         }
         return hash.ToHashCode();
     }
@@ -225,7 +233,8 @@ static class GreyMeshGroupUpdates
         if (!group.gameObject.activeInHierarchy || s_pending.Contains(group)) return;
         int signature = Signature(group);
         if ((s_signatures.TryGetValue(group, out int previous) && signature != previous)
-            || group.GetComponent<MeshFilter>().sharedMesh == null)
+            || group.GetComponent<MeshFilter>().sharedMesh == null
+            || (group.GeneratedSlots.Count > 0 && !group.TryGetComponent<IGreyMeshMaterialOverrides>(out _)))
         {
             s_pending.Add(group);
             Schedule();

@@ -5,6 +5,7 @@ using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.Pool;
 using UnityEngine.Rendering;
+using GroupSlot = IGreyMeshMaterialOverrides.ISlot;
 using Object = UnityEngine.Object;
 
 /// <summary>Combines current MeshFilter output, including cuts, seams and per-face density.</summary>
@@ -21,7 +22,7 @@ public static class GreyMeshGroupBaker
         {
             buffer.Collect(group, output);
             Mesh mesh = GetOutputMesh(group, filter);
-            buffer.Write(mesh, output);
+            buffer.Write(group, mesh, output);
             EditorUtility.SetDirty(mesh);
             output.ResetLocalBounds();
         }
@@ -36,6 +37,29 @@ public static class GreyMeshGroupBaker
         EditorUtility.SetDirty(obj);
         if (PrefabUtility.IsPartOfPrefabInstance(obj))
             PrefabUtility.RecordPrefabInstancePropertyModifications(obj);
+    }
+
+    internal static Component RemoveOverrides(GreyMeshGroup group)
+    {
+        if (!group.TryGetComponent<IGreyMeshMaterialOverrides>(out var parent)) return null;
+        bool generated = group.GeneratedOverrides == (Object)parent;
+        for (int i = 0; generated && i < parent.SlotCount; i++)
+            if (!group.GeneratedSlots.Contains(i) && parent.GetActiveSlot(i) != null) generated = false;
+        if (generated)
+        {
+            var helper = parent.TransientHelper;
+            Undo.DestroyObjectImmediate(group.GeneratedOverrides);
+            return helper;
+        }
+        if (group.GeneratedSlots.Count > 0)
+        {
+            Undo.RecordObject((Object)parent, "Ungroup Grey Mesh Group");
+            parent.ClearAppliedOverrides();
+            foreach (int index in group.GeneratedSlots) parent.SetSlot(index, null);
+            parent.ApplyGroupOverrides();
+            Record((Object)parent);
+        }
+        return null;
     }
 
     // A duplicated filter can still point at another group's mesh. Detach on the first write.
@@ -91,7 +115,12 @@ public static class GreyMeshGroupBaker
         readonly List<List<int>> _indices = new();
         readonly List<Material> _materials = new();
         readonly List<Material> _slots = new();
+        readonly List<GroupSlot> _overrides = new();
+        readonly HashSet<int> _pinned = new();
+        readonly HashSet<int> _assigned = new();
         readonly HashSet<MeshRenderer> _seen = new();
+        IGreyMeshMaterialOverrides _parent;
+        System.Type _overrideType;
         bool _hasColors, _hasTangents, _hasUv, _hasUv2;
 
         internal void Clear()
@@ -104,32 +133,57 @@ public static class GreyMeshGroupBaker
             _uv2.Clear();
             _materials.Clear();
             _slots.Clear();
+            _overrides.Clear();
+            _pinned.Clear();
+            _assigned.Clear();
+            _parent = null;
+            _overrideType = null;
             _seen.Clear();
             foreach (var indices in _indices) indices.Clear();
             _hasColors = _hasTangents = _hasUv = _hasUv2 = false;
         }
 
-        int Slot(Material material, int requested)
+        bool Authored(GreyMeshGroup group, int index) =>
+            _parent?.GetActiveSlot(index) != null && !group.GeneratedSlots.Contains(index);
+
+        static bool Same(GroupSlot a, GroupSlot b) => a == b || (a != null && a.Matches(b));
+
+        int Slot(GreyMeshGroup group, Material material, int requested, GroupSlot overrides)
         {
+            if (requested >= 0)
+            {
+                if (Authored(group, requested)) overrides = null;
+                if (_assigned.Contains(requested) &&
+                    (_materials[requested] != material || !Same(_overrides[requested], overrides)))
+                    requested = -1;
+            }
             if (requested < 0)
             {
-                int found = _materials.IndexOf(material);
-                if (found >= 0) return found;
-                requested = _materials.Count;
+                for (int i = 0; i < _materials.Count; i++)
+                    if (!_pinned.Contains(i) && _assigned.Contains(i) && _materials[i] == material &&
+                        Same(_overrides[i], overrides)) return i;
+                requested = 0;
+                while (_assigned.Contains(requested) || _pinned.Contains(requested) ||
+                       (overrides != null && Authored(group, requested))) requested++;
             }
             while (_materials.Count <= requested)
             {
                 if (_indices.Count == _materials.Count) _indices.Add(new List<int>());
                 _materials.Add(null);
+                _overrides.Add(null);
             }
-            if (_materials[requested] != null && _materials[requested] != material)
-                return Slot(material, -1);
+            _assigned.Add(requested);
             _materials[requested] = material;
+            _overrides[requested] = overrides;
             return requested;
         }
 
         public void Collect(GreyMeshGroup group, MeshRenderer output)
         {
+            _parent = output.GetComponent<IGreyMeshMaterialOverrides>();
+            foreach (var part in group.Sources)
+                if (part.slot >= 0 && part.renderer != null) _pinned.Add(part.slot);
+
             foreach (var part in group.Sources)
             {
                 var source = part.renderer;
@@ -145,6 +199,8 @@ public static class GreyMeshGroupBaker
                     _slots.AddRange(original);
                 }
                 if (_slots.Count == 0) continue;
+                var local = source.GetComponent<IGreyMeshMaterialOverrides>();
+                if (local is Behaviour { enabled: false }) local = null;
                 int offset = _vertices.Count;
                 var matrix = RelativeTo(group.transform, source.transform);
                 bool visible = source.gameObject.activeInHierarchy;
@@ -153,7 +209,9 @@ public static class GreyMeshGroupBaker
                 if (visible) AppendVertices(data, matrix);
                 for (int i = 0; i < _slots.Count; i++)
                 {
-                    int slot = Slot(_slots[i], i == 0 ? part.slot : -1);
+                    var overrides = local?.GetActiveSlot(i);
+                    if (overrides != null) _overrideType = local.GetType();
+                    int slot = Slot(group, _slots[i], i == 0 ? part.slot : -1, overrides);
                     if (!visible) continue;
                     int sub = Mathf.Min(i, data.subMeshCount - 1);
                     var desc = data.GetSubMesh(sub);
@@ -228,7 +286,7 @@ public static class GreyMeshGroupBaker
             return false;
         }
 
-        public void Write(Mesh mesh, MeshRenderer output)
+        public void Write(GreyMeshGroup group, Mesh mesh, MeshRenderer output)
         {
             mesh.Clear(false);
             mesh.indexFormat = _vertices.Count > 65535 ? IndexFormat.UInt32 : IndexFormat.UInt16;
@@ -246,14 +304,53 @@ public static class GreyMeshGroupBaker
             output.GetSharedMaterials(_slots);
             for (int i = 0; i < _materials.Count && i < _slots.Count; i++)
                 if (_materials[i] == null) _materials[i] = _slots[i];
-            if (_materials.Count == _slots.Count)
+            bool materialsChanged = _materials.Count != _slots.Count;
+            for (int i = 0; !materialsChanged && i < _slots.Count; i++)
+                materialsChanged = _slots[i] != _materials[i];
+
+            bool overridesChanged = OverridesChanged(group);
+            if (!materialsChanged && !overridesChanged) return;
+            _parent?.ClearAppliedOverrides();
+            if (materialsChanged)
             {
-                int i = 0;
-                while (i < _slots.Count && _slots[i] == _materials[i]) i++;
-                if (i == _slots.Count) return;
+                output.SetSharedMaterials(_materials);
+                Record(output);
             }
-            output.SetSharedMaterials(_materials);
-            Record(output);
+            if (overridesChanged) WriteOverrides(group);
+            _parent?.ApplyGroupOverrides();
+        }
+
+        bool OverridesChanged(GreyMeshGroup group)
+        {
+            int count = 0;
+            for (int i = 0; i < _overrides.Count; i++)
+            {
+                if (_overrides[i] == null) continue;
+                if (!group.GeneratedSlots.Contains(i) || !Same(_overrides[i], _parent?.GetActiveSlot(i)))
+                    return true;
+                count++;
+            }
+            return count != group.GeneratedSlots.Count;
+        }
+
+        void WriteOverrides(GreyMeshGroup group)
+        {
+            if (_parent == null && _overrideType != null)
+            {
+                group.GeneratedOverrides = (MonoBehaviour)Undo.AddComponent(group.gameObject, _overrideType);
+                _parent = (IGreyMeshMaterialOverrides)group.GeneratedOverrides;
+            }
+            foreach (int index in group.GeneratedSlots)
+                _parent?.SetSlot(index, null);
+            group.GeneratedSlots.Clear();
+            for (int i = 0; i < _overrides.Count; i++)
+            {
+                if (_overrides[i] == null) continue;
+                _parent.SetSlot(i, _overrides[i]);
+                group.GeneratedSlots.Add(i);
+            }
+            if (_parent != null) Record((Object)_parent);
+            Record(group);
         }
     }
 }
